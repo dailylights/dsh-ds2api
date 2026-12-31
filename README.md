@@ -68,7 +68,7 @@ dsh-ds2api/
 ├── lib/service.js         # 进程监督：启动/健康检查/崩溃重启/优雅退出/端口预检
 ├── lib/proxy.js           # 前缀反代（剥前缀、流式透传 SSE）
 ├── lib/binary.js          # 平台二进制定位（bin/ds2api-<os>-<arch>）
-├── static/                # 管理面板静态资源（与二进制配套，安装脚本生成）
+├── static/                # 管理面板静态资源（随仓库分发，克隆即可用）
 ├── scripts/build-binaries.sh   # 从 ds2api 源码交叉编译全平台 + static 同步
 ├── scripts/fetch-binaries.sh   # 从 GitHub Release 下载当前平台 + static 同步
 └── scripts/e2e-cordis.js       # 双模式端到端回归测试
