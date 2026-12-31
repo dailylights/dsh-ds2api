@@ -81,4 +81,6 @@ dsh-ds2api/
 
 ## 许可证
 
-MIT
+[MITNC-1.0（MIT + NO CLAUDE License）](LICENSE)——在标准 MIT 授权的基础上，将 Anthropic, PBC 及其关联方（含 Claude、Claude Code、ClaudeBot 等）排除在授权范围之外：禁止其使用、复制、爬取或将本作品（含衍生作品）用于模型训练、微调、评估等任何用途，且排除条款随衍生作品传导。其余任何人可自由使用、修改、分发及商用。
+
+> 协议原文：[the-shop/mitnc](https://github.com/the-shop/mitnc)
