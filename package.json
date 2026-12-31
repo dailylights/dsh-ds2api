@@ -1,0 +1,15 @@
+{
+  "name": "dsh-ds2api",
+  "version": "1.0.0",
+  "description": "DS2API as a DeepSeek Harness background-service plugin",
+  "main": "index.js",
+  "keywords": [
+    "dsh-plugin",
+    "deepseek",
+    "deepseek-harness",
+    "ds2api",
+    "openai"
+  ],
+  "author": "dailylights",
+  "license": "MIT"
+}
