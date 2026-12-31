@@ -1,6 +1,6 @@
 # dsh-ds2api
 
-将 [DS2API](https://github.com/dailylights/ds2api)（DeepSeek 网页端 → OpenAI / Claude / Gemini 兼容 API）作为 **DeepSeek Harness (DSH) 插件**随引擎自动启动的后台服务。
+将 [`ds2api-next`](https://github.com/dailylights/ds2api-next)（DeepSeek 网页端 → OpenAI / Claude / Gemini 兼容 API）作为 **DeepSeek Harness (DSH) 插件**随引擎自动启动的后台服务。
 
 ## 能力
 
@@ -39,7 +39,7 @@ bash scripts/fetch-binaries.sh   # 下载当前平台二进制 + static 管理�
 ```bash
 # 方式一：在 fork 页面发布 release（自带 Release Artifacts 工作流，
 #         打 tag 即自动构建全平台归档），然后：
-DS2API_RELEASE_REPO=dailylights/ds2api bash scripts/fetch-binaries.sh
+DS2API_RELEASE_REPO=dailylights/ds2api-next bash scripts/fetch-binaries.sh
 
 # 方式二：从源码构建（全平台交叉编译 + WebUI 静态资源）
 bash scripts/build-binaries.sh /path/to/ds2api
@@ -76,7 +76,7 @@ dsh-ds2api/
 
 ## 与 DS2API 主仓库的关系
 
-- 主仓库：[dailylights/ds2api](https://github.com/dailylights/ds2api)（GitHub）/ [dailylights/ds2api](https://gitee.com/dailylights/ds2api)（Gitee）
+- 主仓库：[dailylights/ds2api-next](https://github.com/dailylights/ds2api-next)（GitHub）/ [dailylights/ds2api-next](https://gitee.com/dailylights/ds2api-next)（Gitee）
 - 本插件是**进程包装层 + 宿主集成层**，不修改 ds2api 行为；所有配置（账号池、API Key、会话复用等）都在管理台完成
 
 ## 许可证

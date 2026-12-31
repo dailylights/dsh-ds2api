@@ -2,7 +2,7 @@
 # 从 GitHub Release 下载对应平台的 ds2api 二进制并解压到插件 bin/ 目录。
 # 默认使用上游 CJackHwang/ds2api 的 latest release；
 # 如需使用本 fork（含 HIF 风控令牌等增强）的构建产物，设置：
-#   DS2API_RELEASE_REPO=dailylights/ds2api
+#   DS2API_RELEASE_REPO=dailylights/ds2api-next
 # 或直接从源码构建: bash scripts/build-binaries.sh <ds2api 源码目录>
 set -euo pipefail
 
