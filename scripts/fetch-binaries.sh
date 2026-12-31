@@ -35,15 +35,19 @@ if [ "${EXT}" = "zip" ]; then
 else
   tar -xzf "${TMP}/${ARCHIVE}" -C "${TMP}/x" 2>/dev/null || mkdir -p "${TMP}/x" && tar -xzf "${TMP}/${ARCHIVE}" -C "${TMP}/x"
 fi
-BIN_PATH="$(find "${TMP}/x" -type f \( -name 'ds2api*' -o -name '*.exe' \) | head -1)"
-[ -n "${BIN_PATH}" ] || { echo "压缩包内未找到 ds2api 可执行文件"; exit 1; }
+# 可执行文件精确匹配（避免误抓 ds2api-favicon.svg 等资源）；
+# 归档内为 ds2api_<tag>_<label>/ 嵌套结构，用 find 兼容任意层级
+BIN_PATH="$(find "${TMP}/x" -type f \( -name 'ds2api' -o -name 'ds2api.exe' \) | head -1)"
+[ -n "${BIN_PATH}" ] || { echo "压缩包内未找到 ds2api 可执行文件"; ls -R "${TMP}/x" | head -20; exit 1; }
 cp "${BIN_PATH}" "${BIN_DIR}/ds2api-${OS}-${ARCH}"
 chmod +x "${BIN_DIR}/ds2api-${OS}-${ARCH}"
 
-# 管理面板静态资源（归档内 static/）与二进制配套分发
-if [ -d "${TMP}/x/static" ]; then
+# 管理面板静态资源（归档内 static/，与二进制同层）配套分发
+STATIC_SRC="$(find "${TMP}/x" -type d -path '*/static/admin' | head -1)"
+if [ -n "${STATIC_SRC}" ]; then
   rm -rf "${PLUGIN_DIR}/static"
-  cp -R "${TMP}/x/static" "${PLUGIN_DIR}/static"
+  mkdir -p "${PLUGIN_DIR}/static"
+  cp -R "$(dirname "${STATIC_SRC}")/." "${PLUGIN_DIR}/static/"
   echo "==> 已同步 static/ 到插件根目录"
 else
   echo "⚠️ 归档内未找到 static/，管理面板将不可用（仅 API 可用）"
