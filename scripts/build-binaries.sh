@@ -10,6 +10,16 @@ OUT_DIR="${PLUGIN_DIR}/bin"
 mkdir -p "${OUT_DIR}"
 cd "${SRC_DIR}"
 
+# WebUI 静态资源：管理面板从磁盘 static/admin 加载（无 embed），
+# 与二进制同仓分发到插件根目录（运行时经 exeDir/../static/admin 兜底命中）
+echo "==> 构建 WebUI（若尚未构建）"
+if [ ! -f "${SRC_DIR}/static/admin/index.html" ]; then
+  (cd webui && pnpm install --silent && pnpm build)
+fi
+echo "==> 同步 static/ 到插件根目录"
+rm -rf "${PLUGIN_DIR}/static"
+cp -R "${SRC_DIR}/static" "${PLUGIN_DIR}/static"
+
 for target in \
   "linux/amd64" \
   "linux/arm64" \

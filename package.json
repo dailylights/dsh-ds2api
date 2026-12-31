@@ -1,15 +1,34 @@
 {
   "name": "dsh-ds2api",
-  "version": "1.0.0",
-  "description": "DS2API as a DeepSeek Harness background-service plugin",
+  "version": "1.1.0",
+  "description": "DS2API as a DeepSeek Harness background-service plugin (cordis apply + webServer reverse-proxy mount, standalone fallback)",
   "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
   "keywords": [
     "dsh-plugin",
     "deepseek",
     "deepseek-harness",
     "ds2api",
-    "openai"
+    "openai",
+    "cordis"
   ],
   "author": "dailylights",
-  "license": "MIT"
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dsh": {
+    "id": "dsh-ds2api",
+    "name": "DS2API 服务",
+    "version": "1.1.0",
+    "repo": "dsh-ds2api",
+    "permissions": "网络访问, 本地环境执行, 本地文件读写",
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
 }

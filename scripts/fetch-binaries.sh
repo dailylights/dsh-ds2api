@@ -40,4 +40,13 @@ BIN_PATH="$(find "${TMP}/x" -type f \( -name 'ds2api*' -o -name '*.exe' \) | hea
 cp "${BIN_PATH}" "${BIN_DIR}/ds2api-${OS}-${ARCH}"
 chmod +x "${BIN_DIR}/ds2api-${OS}-${ARCH}"
 
+# 管理面板静态资源（归档内 static/）与二进制配套分发
+if [ -d "${TMP}/x/static" ]; then
+  rm -rf "${PLUGIN_DIR}/static"
+  cp -R "${TMP}/x/static" "${PLUGIN_DIR}/static"
+  echo "==> 已同步 static/ 到插件根目录"
+else
+  echo "⚠️ 归档内未找到 static/，管理面板将不可用（仅 API 可用）"
+fi
+
 echo "==> 完成: ${BIN_DIR}/ds2api-${OS}-${ARCH}"
