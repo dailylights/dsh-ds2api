@@ -1,31 +1,45 @@
+/*
+ * SPDX-License-Identifier: MITNC-1.0
+ * Copyright (c) 2026 dailylights — original dsh-ds2api contribution (MIT + NO CLAUDE).
+ */
+
 /**
  * DS2API 插件主入口（cordis 双模式）
  *
- * 模式 1（进阶 · cordis 宿主）：宿主调用 apply(ctx, config)
- *  - 服务绑定 127.0.0.1（不对外暴露独立端口）
- *  - ctx.inject(['webServer']) 把 /ds2api/* 前缀反代挂进宿主 WebServer：
- *    外部只需宿主一个端口，API 与管理面板均经 /ds2api/... 访问
- *  - 兼容尝试 ctx.inject(['settings']) 与 ctx.sidebar 注册菜单入口
+ * 模式 1（cordis 宿主）：宿主调用 apply(ctx, config)
+ *  - 启动阶段先自举插件 API Key（写入 data/config.json，哈希存储）
+ *  - 拉起 ds2api 子进程（绑定 127.0.0.1）
+ *  - 注册 DSH 模型供应商路由（ctx.llm.registerAdapter）：模型直接出现在
+ *    DSH 模型选择器里，开箱即可对话；并注册实时模型目录发现回调
+ *  - ctx.inject(['webServer']) 把 /ds2api/* 前缀反代挂进宿主 WebServer
+ *    （兼容两种宿主 HTTP API 形态：server.register({kind:'prefix'}) 与 server.use）
  *
- * 模式 2（兼容 · 生命周期）：宿主调用 activate(context) / deactivate()
- *  - 服务独立端口运行（可 LAN 访问），并注册侧边栏 iframe 视图
+ * 模式 2（兼容生命周期）：宿主调用 activate(context) / deactivate()
+ *  - 服务独立端口运行，并注册侧边栏 iframe 视图（同时也会尝试注册模型供应商）
  *
- * 两种模式共用同一套进程监督（崩溃自动重启、优雅退出）。
+ * 两种模式共用同一套进程监督（崩溃自动重启、优雅退出）与供应商注册逻辑。
  */
 const path = require('node:path');
 const fs = require('node:fs');
 const { Ds2apiService } = require('./lib/service');
 const { resolveBinaryPath } = require('./lib/binary');
 const { createPrefixProxy, matchesPrefix } = require('./lib/proxy');
+const { Ds2apiAdapter, ROUTE: DS2API_ROUTE } = require('./lib/adapter');
+const { ensurePluginKey } = require('./lib/key');
 
 const PLUGIN_NAME = 'dsh-ds2api';
-const PLUGIN_VERSION = '1.1.0';
+const PLUGIN_VERSION = '1.2.0';
 
-/** 共享启动流程：定位二进制 → 拉起子进程 → 健康检查 */
-async function startService(pluginDir, config, log) {
+/** 计算并准备数据目录，随后自举插件 API Key（须在子进程启动前完成，config 才会被加载）。 */
+function prepareDataDir(pluginDir, config) {
   const dataDir = (config && config.dataDir) || path.join(pluginDir, 'data');
   fs.mkdirSync(dataDir, { recursive: true });
+  const apiKey = ensurePluginKey(dataDir);
+  return { dataDir, apiKey };
+}
 
+/** 共享启动流程：定位二进制 → 拉起子进程 → 健康检查 */
+async function startService(pluginDir, config, dataDir, log) {
   const binaryPath = resolveBinaryPath(pluginDir, config);
   const service = new Ds2apiService({
     binaryPath,
@@ -39,6 +53,103 @@ async function startService(pluginDir, config, log) {
   return service;
 }
 
+/** 构造模型供应商适配器（settings 按请求时读取，端口/key 变更即时生效）。 */
+function createAdapter(service, apiKey, config) {
+  const defaultMaxTokens = Number((config && config.defaultMaxTokens) || 8192);
+  const requestTimeoutMs = Number((config && config.requestTimeoutMs) || 300000);
+  return new Ds2apiAdapter({
+    settings: () => ({ baseURL: service.baseUrl, apiKey, defaultMaxTokens, requestTimeoutMs }),
+  });
+}
+
+/** 模型发现回调返回的条目形状（与宿主 llm 目录发现约定一致）。 */
+function discoveryItems(models) {
+  return models.map((m) => ({
+    id: m.id,
+    name: m.name,
+    contextWindow: m.context?.contextWindow ?? 131072,
+    maxTokens: m.defaultMaxTokens ?? 8192,
+    inputModalities: m.inputModalities ?? ['text'],
+  }));
+}
+
+/**
+ * 向宿主 llm 内核注册模型供应商路由。
+ * 支持两种时序：apply 时 ctx.llm 已就绪（直接注册），或经 ctx.inject(['llm']) 延迟取得。
+ */
+function registerModelProvider(ctx, adapter) {
+  let bound = false;
+  const bind = (llm) => {
+    if (bound || !llm || typeof llm.registerAdapter !== 'function') return false;
+    const ns = ctx?.fiber?.entry?.options?.id ?? DS2API_ROUTE;
+    const registration = llm.registerAdapter([DS2API_ROUTE], adapter);
+    if (ctx && typeof ctx.effect === 'function') {
+      ctx.effect(
+        () => () => {
+          try {
+            registration?.dispose?.();
+          } catch {}
+        },
+        `${PLUGIN_NAME}: llm provider route`
+      );
+    }
+    llm.registerConfigurableProviders?.([
+      {
+        provider: DS2API_ROUTE,
+        displayName: 'DS2API Next',
+        settingsNs: ns,
+        settingsPath: [],
+        defaultBaseURL: adapter.deps.settings?.()?.baseURL ?? '',
+        baseURLEnv: 'DS2API_BASE_URL',
+      },
+    ]);
+    llm.registerModelDiscovery?.(ns, async () => {
+      try {
+        return discoveryItems(await adapter.listModels(DS2API_ROUTE));
+      } catch (err) {
+        console.warn(`[${PLUGIN_NAME}] model discovery failed: ${err.message}`);
+        return [];
+      }
+    });
+    llm.emitAdaptersUpdated?.();
+    bound = true;
+    console.log(`[${PLUGIN_NAME}] ✅ 已注册 DSH 模型供应商路由: ${DS2API_ROUTE}（模型选择器可直接选用）`);
+    return true;
+  };
+
+  if (bind(ctx?.llm)) return true;
+  if (ctx && typeof ctx.inject === 'function') {
+    try {
+      ctx.inject(['llm'], (lc) => {
+        bind(lc?.llm);
+      });
+    } catch (err) {
+      console.warn(`[${PLUGIN_NAME}] llm 服务注入失败: ${err.message}`);
+    }
+  }
+  return false;
+}
+
+/** 把前缀反代挂到宿主 WebServer（兼容 register({kind:'prefix'}) 与 use(path, fn) 两种 API）。 */
+function mountWebServer(serverCtx, mountPath, handler) {
+  const server = serverCtx && serverCtx.webServer;
+  if (!server) return false;
+  if (typeof server.register === 'function') {
+    const doRegister = () => server.register({ kind: 'prefix', path: mountPath, handler });
+    if (serverCtx && typeof serverCtx.effect === 'function') {
+      serverCtx.effect(() => doRegister(), `${PLUGIN_NAME}: panel proxy`);
+    } else {
+      doRegister();
+    }
+    return true;
+  }
+  if (typeof server.use === 'function') {
+    server.use(mountPath, handler);
+    return true;
+  }
+  return false;
+}
+
 const plugin = {
   name: PLUGIN_NAME,
   version: PLUGIN_VERSION,
@@ -50,10 +161,10 @@ const plugin = {
    *   - port: 本机服务端口（默认 22218）
    *   - host: 绑定地址（默认 127.0.0.1，仅宿主反代可达）
    *   - mountPath: 宿主 WebServer 挂载前缀（默认 /ds2api）
-   *   - adminKey / binaryPath / dataDir 同旧模式
+   *   - adminKey / binaryPath / dataDir / defaultMaxTokens / requestTimeoutMs
    */
   async apply(ctx, config = {}) {
-    console.log(`[${PLUGIN_NAME}] cordis apply：准备拉起 DS2API 服务...`);
+    console.log(`[${PLUGIN_NAME}] cordis apply：准备拉起 DS2API 服务并注册模型供应商...`);
     const pluginDir = __dirname;
     const cfg = {
       host: '127.0.0.1',
@@ -62,8 +173,11 @@ const plugin = {
     };
 
     let service;
+    let apiKey = '';
+    let dataDir = (cfg && cfg.dataDir) || path.join(pluginDir, 'data');
     try {
-      service = await startService(pluginDir, cfg);
+      ({ dataDir, apiKey } = prepareDataDir(pluginDir, cfg));
+      service = await startService(pluginDir, cfg, dataDir);
     } catch (err) {
       console.error(`[${PLUGIN_NAME}] 启动失败: ${err.message}`);
       this.registerSidebar(ctx, null, cfg);
@@ -71,15 +185,22 @@ const plugin = {
     }
     this.service = service;
 
-    // 1) 宿主提供 webServer 容器时，挂载前缀反代（对外只经宿主端口）
+    // 1) 模型供应商路由（DSH 模型选择器可直接选用 ds2api 模型）
+    try {
+      const adapter = createAdapter(service, apiKey, cfg);
+      this.adapter = adapter;
+      registerModelProvider(ctx, adapter);
+    } catch (err) {
+      console.warn(`[${PLUGIN_NAME}] 模型供应商注册失败（独立端口仍可用）: ${err.message}`);
+    }
+
+    // 2) 宿主 webServer 前缀反代（对外只经宿主端口）
     let mounted = false;
     try {
       if (ctx && typeof ctx.inject === 'function') {
         ctx.inject(['webServer'], (serverCtx) => {
-          const server = serverCtx && serverCtx.webServer;
-          if (server && typeof server.use === 'function') {
-            const mountPath = cfg.mountPath || '/ds2api';
-            server.use(mountPath, createPrefixProxy({ prefix: mountPath, port: service.port }));
+          const mountPath = cfg.mountPath || '/ds2api';
+          if (mountWebServer(serverCtx, mountPath, createPrefixProxy({ prefix: mountPath, port: service.port }))) {
             mounted = true;
             console.log(
               `[${PLUGIN_NAME}] ✅ 已挂载至宿主 WebServer: ${mountPath}/（API: ${mountPath}/v1/... · 管理台: ${mountPath}/admin）`
@@ -91,14 +212,14 @@ const plugin = {
       console.warn(`[${PLUGIN_NAME}] webServer 挂载失败（保留独立端口）: ${err.message}`);
     }
 
-    // 2) 尝试向设置面板注册入口
+    // 3) 尝试向设置面板注册入口
     try {
       if (ctx && typeof ctx.inject === 'function') {
         ctx.inject(['settings'], (sCtx) => {
           if (sCtx && sCtx.settings && typeof sCtx.settings.register === 'function') {
             sCtx.settings.register('ds2api', {
               title: 'DS2API 服务',
-              description: 'DeepSeek → OpenAI/Claude/Gemini 兼容 API 后台服务',
+              description: 'DeepSeek → OpenAI/Claude/Gemini 兼容 API · 模型供应商 ds2api',
               schema: {},
             });
           }
@@ -120,8 +241,11 @@ const plugin = {
     const pluginDir = __dirname;
     const config = (context && context.config) || {};
     let service;
+    let apiKey = '';
     try {
-      service = await startService(pluginDir, config);
+      const prepared = prepareDataDir(pluginDir, config);
+      apiKey = prepared.apiKey;
+      service = await startService(pluginDir, config, prepared.dataDir);
     } catch (err) {
       console.error(`[${PLUGIN_NAME}] 启动失败: ${err.message}`);
       this.service = service;
@@ -129,14 +253,19 @@ const plugin = {
       return;
     }
     this.service = service;
+    try {
+      const adapter = createAdapter(service, apiKey, config);
+      this.adapter = adapter;
+      registerModelProvider(context, adapter);
+    } catch (err) {
+      console.warn(`[${PLUGIN_NAME}] 模型供应商注册失败: ${err.message}`);
+    }
     this.registerSidebar(context, service, { mountPath: '/ds2api' });
   },
 
   registerSidebar(ctx, service, cfg, mounted = false) {
     try {
-      const adminUrl = service
-        ? `http://127.0.0.1:${service.port}/admin`
-        : null;
+      const adminUrl = service ? `http://127.0.0.1:${service.port}/admin` : null;
       const html = !service
         ? `<div style="padding:12px;font-size:12px;color:#b91c1c;">
              <h4>⚠️ DS2API 启动失败</h4>
@@ -176,7 +305,7 @@ const plugin = {
   },
 
   // 暴露给宿主/测试的内部工具
-  __internal: { createPrefixProxy, matchesPrefix, Ds2apiService },
+  __internal: { createPrefixProxy, matchesPrefix, Ds2apiService, Ds2apiAdapter, ensurePluginKey },
 };
 
 module.exports = plugin;

@@ -1,9 +1,9 @@
 {
   "id": "dsh-ds2api",
   "name": "DS2API 服务",
-  "version": "1.0.0",
-  "description": "将 DS2API（DeepSeek → OpenAI/Claude/Gemini 兼容 API）作为 DSH 后台服务随引擎启动：自动拉起二进制、崩溃自动重启、侧边栏内嵌管理面板。",
-  "descriptionEn": "Run DS2API (DeepSeek to OpenAI/Claude/Gemini compatible API) as a DSH background service: auto-start binary with the engine, crash auto-restart, and an embedded admin panel in the sidebar.",
+  "version": "1.2.0",
+  "description": "将 DS2API Next（DeepSeek → OpenAI/Claude/Gemini 兼容 API）作为 DSH 模型供应商与后台服务随引擎启动：模型直接出现在 DSH 模型选择器、自动拉起与崩溃自愈、cordis webServer 反代挂载、侧边栏管理台。",
+  "descriptionEn": "DS2API Next as a first-class DSH model provider and background service: models appear in the DSH model picker, auto-start with crash recovery, cordis webServer reverse-proxy mount, and an admin panel in the sidebar.",
   "author": "dailylights",
   "authorUrl": "https://github.com/dailylights",
   "homepage": "https://github.com/dailylights/dsh-ds2api",
