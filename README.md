@@ -12,13 +12,17 @@
 - **cordis 严格注入兼容（v1.3.1）**：所有宿主服务（`llm` / `webServer` / `settings` / `credentials` / `sidebar`）均经 `ctx.get()` 或 `ctx.inject([...])` 作用域安全获取——修复 dsh-app 手机端 `cannot get property "llm" without inject` 导致模型供应商未注册的问题
 - **管理台 `/admin` 直通（v1.3.2）**：ds2api 管理前端把 `/admin/...` 绝对路径写死在静态资源引用、接口调用与 React Router basename 中，`/ds2api/admin` 子路径下资源会 404 白屏。现在宿主根 `/admin` 原样直通到 ds2api 管理台（资源/接口/路由完全自洽），旧地址 `/ds2api/admin*` 自动 `302` 到 `/admin*`；同时修复真实 cordis 下 `this` 未绑定导致插件 entry 未激活的 `this.registerSidebar is not a function` 错误
 - **网页登录自动抓取（v1.4.0）**：插件把 `/login`、`/cd`、`/api/v0` 最小同源前缀挂进宿主 WebServer，管理台「网页登录」及原生面板「账号 → 网页登录」可直接在手机/桌面浏览器打开 DeepSeek 官方登录页，用户按正常流程完成登录（含短信/图形二次验证与 WAF 挑战）后，自动抓取 `token` + `cookies` + `deviceId` 并写入账号池，无需手工复制；密码只在你与 DeepSeek 之间传输
-- **WAF 429 自动化（v1.4.2，配套内核 v4.8.2）**：
+- **WAF 429 自动化（v1.4.3，配套内核 v4.8.2）**：
   - **书签一键回传（零粘贴）**：降级页签发一次性 `state` 并生成可保存的书签脚本；你在自己的浏览器（手机网络）登录 DeepSeek 后点一下书签，自动读取 token 与 Cookie 回传本机入库，彻底绕开服务器出口 WAF
   - **多出口自动故障切换**：`DS2API_LOGIN_PROXY` 支持逗号/分号分隔多个代理（末尾隐含直连兜底），检测到 429 / `server: CW` 自动切换下一个出口并重试，被拦出口进入冷却
   - **出口诊断与登录态过期检测**：原生面板「账号」页新增「出口诊断」「检测登录态」按钮与过期提醒
+- **网页登录实测修复（v1.4.3，配套内核 v4.8.3）**：
+  - **弹窗闪退根因**：DeepSeek 官方前端在未登录时也会向 `localStorage` 预写匿名（游客）token，旧采集脚本抓到就上报——登录弹窗因此「没看到登录页就自动关闭」，账号池混入无效 token（绿色但对话 401）
+  - 现在采集脚本对候选 token 先做 `/api/v0/users/me` 预校验，只有解析出真实用户才入库；未登录时页面标题显示「当前为未登录状态」并继续等待，弹窗不再闪退
+  - **「刷新 token」变红根因**：网页登录抓取的账号没有密码，旧逻辑强制密码重登必然失败并标红；现在对无密码账号直接用现有登录态创建会话校验，token 过期时提示「请通过网页登录重新抓取」且不再破坏已存 token
 - **实测缺陷修复（v1.4.1）**：
   - 进程监督：首次启动写 `data/ds2api.pid` 并以 detached 进程组运行；宿主被 SIGKILL 后残留子进程仍健康时新实例**直接复用**（不再报「端口已被占用」），停止/重启时按 pidfile 精确回收孤儿
-  - WAF 429 降级：出口 IP 被 `chat.deepseek.com` WAF 拦截（429 `server: CW`）时，`/login` 返回同源引导页（打开官方登录页 + 粘贴 token/Cookie 自动解析导入），并支持 `DS2API_LOGIN_PROXY` 自定义出口代理（v1.4.2 进一步提供书签一键回传与多出口切换）
+  - WAF 429 降级：出口 IP 被 `chat.deepseek.com` WAF 拦截（429 `server: CW`）时，`/login` 返回同源引导页（打开官方登录页 + 粘贴 token/Cookie 自动解析导入），并支持 `DS2API_LOGIN_PROXY` 自定义出口代理（v1.4.3 进一步提供书签一键回传与多出口切换）
   - 二进制一致性：打包前校验所有平台二进制 `vcs.revision` 与源码 HEAD 一致且 `vcs.modified=false`；不再发出落后提交的构建
   - 命名空间收敛：不再抢注 `/static`、`/manifest.json`、`/favicon.ico`；可通过 `mountRootLogin:false` 关闭 `/login`、`/sign_in`、`/cd`、`/api/v0` 根挂载；面板检测磁盘版本与运行版本不一致时提示重启宿主
 
@@ -89,11 +93,11 @@ bash scripts/fetch-binaries.sh   # 下载当前平台二进制 + static 管理�
 
 ### 方法三：离线完整包（无需联网拉二进制）
 
-仓库 `dist/` 目录随仓库提交了完整打包版 `dsh-ds2api-1.4.2.zip`（约 44MB，内含**全平台** ds2api 二进制、`static/` 管理台资源、全部代码与脚本），解压即可用：
+仓库 `dist/` 目录随仓库提交了完整打包版 `dsh-ds2api-1.4.3.zip`（约 44MB，内含**全平台** ds2api 二进制、`static/` 管理台资源、全部代码与脚本），解压即可用：
 
 ```bash
 cd ~/.dsh/profiles/web          # DSH profile 目录（如 ~/.dsh/profiles/web）
-unzip /path/to/dsh-ds2api-1.4.2.zip   # 解压出 dsh-ds2api/ 目录
+unzip /path/to/dsh-ds2api-1.4.3.zip   # 解压出 dsh-ds2api/ 目录
 # 重启 DSH 引擎
 ```
 
