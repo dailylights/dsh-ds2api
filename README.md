@@ -72,6 +72,22 @@ bash scripts/fetch-binaries.sh   # 下载当前平台二进制 + static 管理�
 
 重启 DSH 引擎即可。
 
+### 方法三：离线完整包（无需联网拉二进制）
+
+仓库 `dist/` 目录随仓库提交了完整打包版 `dsh-ds2api-1.3.0.zip`（约 44MB，内含**全平台** ds2api 二进制、`static/` 管理台资源、全部代码与脚本），解压即可用：
+
+```bash
+cd ~/.dsh/profiles/web          # DSH profile 目录（如 ~/.dsh/profiles/web）
+unzip /path/to/dsh-ds2api-1.3.0.zip   # 解压出 dsh-ds2api/ 目录
+# 重启 DSH 引擎
+```
+
+- 压缩包内顶层目录就是 `dsh-ds2api/`，解压后与「方法二 git clone」的目录结构完全一致，仍可后续 `git pull` 升级
+- 不依赖外网下载 release，适合内网/离线环境
+- 重新生成：`bash scripts/package-plugin.sh`（产物在 `dist/`，同时写入 `dist/SHA256SUMS`）
+- 校验：`cd dist && sha256sum -c SHA256SUMS`
+
+
 ### 配置二进制来源
 
 `scripts/fetch-binaries.sh` 默认下载上游 `CJackHwang/ds2api` 的 latest release。若要使用本 fork（含 HIF 风控令牌、账号禁用、会话复用等增强）：
@@ -130,6 +146,7 @@ dsh-ds2api/
 ├── static/                # 管理面板静态资源（随仓库分发，克隆即可用）
 ├── scripts/build-binaries.sh   # 从 ds2api 源码交叉编译全平台 + static 同步
 ├── scripts/fetch-binaries.sh   # 从 GitHub Release 下载当前平台 + static 同步
+├── scripts/package-plugin.sh   # 打离线完整包（dist/dsh-ds2api-<version>.zip / .tar.gz）
 ├── scripts/e2e-provider.js     # 供应商协议层测试（SSE/工具/错误码）
 ├── scripts/e2e-client.js       # 原生面板单元测试（模块加载/slots/各页签渲染）
 └── scripts/e2e-cordis.js       # 宿主集成端到端回归（凭据优先级 + 面板 API + 双模式）
