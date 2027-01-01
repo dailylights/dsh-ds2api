@@ -228,11 +228,12 @@ async function waitFor(fn, timeoutMs, label) {
   const panelPrefix = prefixes.find((r) => r.p === '/api/ds2api');
   const adminPrefix = prefixes.find((r) => r.p === '/admin');
   const loginPrefix = prefixes.find((r) => r.p === '/login');
+  const loginFallbackPrefix = prefixes.find((r) => r.p === '/login/fallback');
   const cdPrefix = prefixes.find((r) => r.p === '/cd');
   const apiV0Prefix = prefixes.find((r) => r.p === '/api/v0');
   assert(
-    prefixes.length === 7 && proxyPrefix && panelPrefix && adminPrefix && loginPrefix && prefixes.some((r) => r.p === '/sign_in') && cdPrefix && apiV0Prefix && !prefixes.some((r) => ['/static', '/manifest.json', '/favicon.ico'].includes(r.p)),
-    'webServer.register({kind:prefix}) 挂载 7 个必要前缀（含 /login /sign_in /cd /api/v0），不抢注 /static /manifest.json /favicon.ico'
+    prefixes.length === 8 && proxyPrefix && panelPrefix && adminPrefix && loginPrefix && loginFallbackPrefix && prefixes.some((r) => r.p === '/sign_in') && cdPrefix && apiV0Prefix && !prefixes.some((r) => ['/static', '/manifest.json', '/favicon.ico'].includes(r.p)),
+    'webServer.register({kind:prefix}) 挂载 8 个必要前缀（含 /login /login/fallback /sign_in /cd /api/v0），不抢注 /static /manifest.json /favicon.ico'
   );
   const hostSrv = http.createServer((req, res) => {
     const pathname = (req.url || '').split('?')[0];
@@ -508,14 +509,15 @@ async function waitFor(fn, timeoutMs, label) {
   };
   await plugin3.apply(ctx3, { port: 22345, adminKey: 'sk-admin-test', dataDir: DATA_USE, binaryPath: BIN });
   assert(
-    usedRoutes.length === 7 &&
+    usedRoutes.length === 8 &&
       usedRoutes.some((r) => r.p === '/ds2api') &&
       usedRoutes.some((r) => r.p === '/api/ds2api') &&
       usedRoutes.some((r) => r.p === '/admin') &&
       usedRoutes.some((r) => r.p === '/login') &&
+      usedRoutes.some((r) => r.p === '/login/fallback') &&
       usedRoutes.some((r) => r.p === '/cd') &&
       usedRoutes.some((r) => r.p === '/api/v0'),
-    'webServer.use(path, fn) 旧形态挂载兼容（/ds2api + /api/ds2api + /admin + 网页登录同源路由）'
+    'webServer.use(path, fn) 旧形态挂载兼容（/ds2api + /api/ds2api + /admin + 网页登录同源路由 + /login/fallback）'
   );
   const useHostPort = 22346;
   const useSrv = http.createServer((req, res) => {
@@ -632,14 +634,15 @@ async function waitFor(fn, timeoutMs, label) {
     assert(strictModels.some((m) => m.id === 'deepseek-v4-flash'), '严格 cordis 宿主：模型发现返回真实模型');
     assert(strictSettings.includes('ds2api'), '严格 cordis 宿主：设置面板入口注册成功');
     assert(
-      strictPrefixes.length === 7 &&
+      strictPrefixes.length === 8 &&
         strictPrefixes.some((r) => r.p === '/ds2api') &&
         strictPrefixes.some((r) => r.p === '/api/ds2api') &&
         strictPrefixes.some((r) => r.p === '/admin') &&
         strictPrefixes.some((r) => r.p === '/login') &&
+        strictPrefixes.some((r) => r.p === '/login/fallback') &&
         strictPrefixes.some((r) => r.p === '/cd') &&
         strictPrefixes.some((r) => r.p === '/api/v0'),
-      '严格 cordis 宿主：webServer 七前缀挂载成功（含网页登录同源路由，不抢注通用前缀）'
+      '严格 cordis 宿主：webServer 八前缀挂载成功（含网页登录同源路由与 /login/fallback，不抢注通用前缀）'
     );
     assert(strictValues.get('DS2API_API_KEY') !== undefined, '严格 cordis 宿主：自举 key 仍写入宿主凭据体系');
     assert(

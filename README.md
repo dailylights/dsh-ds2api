@@ -16,6 +16,9 @@
   - **书签一键回传（零粘贴）**：降级页签发一次性 `state` 并生成可保存的书签脚本；你在自己的浏览器（手机网络）登录 DeepSeek 后点一下书签，自动读取 token 与 Cookie 回传本机入库，彻底绕开服务器出口 WAF
   - **多出口自动故障切换**：`DS2API_LOGIN_PROXY` 支持逗号/分号分隔多个代理（末尾隐含直连兜底），检测到 429 / `server: CW` 自动切换下一个出口并重试，被拦出口进入冷却
   - **出口诊断与登录态过期检测**：原生面板「账号」页新增「出口诊断」「检测登录态」按钮与过期提醒
+- **书签入口直达面板（v1.4.5）**：
+  - 宿主反代显式挂载 `/login/fallback`（解决部分宿主只放行精确路径导致 `127.0.0.1:22118/login/fallback` 报 `ERR_CONNECTION_REFUSED`）
+  - 原生面板「网页登录」弹窗头部常驻「复制一键回传书签」按钮，直接签发一次性 state 并生成指向 ds2api 本机端口的 `javascript:` 书签代码（含复制按钮与操作步骤），**无需打开降级页也能完成回传**
 - **登录页「网络异常」修复（v1.4.4，配套内核 v4.8.4）**：
   - 采集脚本依据官方 `__appKit_userInfo`（游客态 `{id:null}`）做本地身份门控，游客态**零 `/api/v0/users/me` 请求**，不再与登录流程争抢出口触发 WAF；WAF 429 走 60 秒退避
   - `/api/v0/*` 遭 WAF 拦截返回明确 429 JSON（而非 HTTP 200 降级 HTML，后者会让官方登录页只弹「网络异常，请检查你的网络状况」）；出口诊断同时探测 HTML 与登录 API
@@ -97,11 +100,11 @@ bash scripts/fetch-binaries.sh   # 下载当前平台二进制 + static 管理�
 
 ### 方法三：离线完整包（无需联网拉二进制）
 
-仓库 `dist/` 目录随仓库提交了完整打包版 `dsh-ds2api-1.4.4.zip`（约 44MB，内含**全平台** ds2api 二进制、`static/` 管理台资源、全部代码与脚本），解压即可用：
+仓库 `dist/` 目录随仓库提交了完整打包版 `dsh-ds2api-1.4.5.zip`（约 44MB，内含**全平台** ds2api 二进制、`static/` 管理台资源、全部代码与脚本），解压即可用：
 
 ```bash
 cd ~/.dsh/profiles/web          # DSH profile 目录（如 ~/.dsh/profiles/web）
-unzip /path/to/dsh-ds2api-1.4.4.zip   # 解压出 dsh-ds2api/ 目录
+unzip /path/to/dsh-ds2api-1.4.5.zip   # 解压出 dsh-ds2api/ 目录
 # 重启 DSH 引擎
 ```
 

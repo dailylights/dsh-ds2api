@@ -383,6 +383,7 @@ const plugin = {
 
               const loginRoutes = [
                 [LOGIN_MOUNT, '/login'],
+                [`${LOGIN_MOUNT}/fallback`, '/login/fallback（书签一键回传引导）'],
                 ['/sign_in', '/sign_in（登录页客户端路由刷新）'],
                 [CD_MOUNT, '/cd（DeepSeek 前端静态资源）'],
                 [UPSTREAM_API_MOUNT, '/api/v0（DeepSeek 登录 API）'],
