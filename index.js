@@ -7,17 +7,21 @@
  * DS2API 插件主入口（cordis 双模式）
  *
  * 模式 1（cordis 宿主）：宿主调用 apply(ctx, config)
- *  - 启动阶段先自举插件 API Key（写入 data/config.json，哈希存储）
+ *  - 启动阶段自举插件 API Key，并接入宿主凭据体系（ctx.get('credentials')）：
+ *      优先级 宿主凭据 DS2API_API_KEY → 环境变量 → 插件自举 key；首次自动把自举 key
+ *      写入宿主凭据服务（装完即用），凭据变更事件会自动同步 config.json 并重启服务。
  *  - 拉起 ds2api 子进程（绑定 127.0.0.1）
  *  - 注册 DSH 模型供应商路由（ctx.llm.registerAdapter）：模型直接出现在
  *    DSH 模型选择器里，开箱即可对话；并注册实时模型目录发现回调
  *  - ctx.inject(['webServer']) 把 /ds2api/* 前缀反代挂进宿主 WebServer
- *    （兼容两种宿主 HTTP API 形态：server.register({kind:'prefix'}) 与 server.use）
+ *    （兼容两种宿主 HTTP API 形态：server.register({kind:'prefix'}) 与 server.use），
+ *    并挂载原生面板 API /api/ds2api/（同源、仅 POST）
+ *  - 原生 React 面板（lib/client.js）通过 slots 提供侧边栏入口与主面板
  *
  * 模式 2（兼容生命周期）：宿主调用 activate(context) / deactivate()
  *  - 服务独立端口运行，并注册侧边栏 iframe 视图（同时也会尝试注册模型供应商）
  *
- * 两种模式共用同一套进程监督（崩溃自动重启、优雅退出）与供应商注册逻辑。
+ * 两种模式共用同一套进程监督（崩溃自动重启、优雅退出）、凭据解析与供应商注册逻辑。
  */
 const path = require('node:path');
 const fs = require('node:fs');
@@ -26,16 +30,20 @@ const { resolveBinaryPath } = require('./lib/binary');
 const { createPrefixProxy, matchesPrefix } = require('./lib/proxy');
 const { Ds2apiAdapter, ROUTE: DS2API_ROUTE } = require('./lib/adapter');
 const { ensurePluginKey } = require('./lib/key');
+const { CREDENTIAL_NAME, resolveCredentialKey } = require('./lib/credential');
+const { PluginSettings } = require('./lib/settings');
+const { createPanelHandler, sameOrigin, PANEL_PREFIX } = require('./lib/panel');
 
 const PLUGIN_NAME = 'dsh-ds2api';
-const PLUGIN_VERSION = '1.2.0';
+const PLUGIN_VERSION = require('./package.json').version;
+const PANEL_MOUNT = PANEL_PREFIX.replace(/\/+$/, '');
 
 /** 计算并准备数据目录，随后自举插件 API Key（须在子进程启动前完成，config 才会被加载）。 */
 function prepareDataDir(pluginDir, config) {
   const dataDir = (config && config.dataDir) || path.join(pluginDir, 'data');
   fs.mkdirSync(dataDir, { recursive: true });
-  const apiKey = ensurePluginKey(dataDir);
-  return { dataDir, apiKey };
+  const bootstrapKey = ensurePluginKey(dataDir);
+  return { dataDir, bootstrapKey };
 }
 
 /** 共享启动流程：定位二进制 → 拉起子进程 → 健康检查 */
@@ -53,13 +61,45 @@ async function startService(pluginDir, config, dataDir, log) {
   return service;
 }
 
-/** 构造模型供应商适配器（settings 按请求时读取，端口/key 变更即时生效）。 */
-function createAdapter(service, apiKey, config) {
-  const defaultMaxTokens = Number((config && config.defaultMaxTokens) || 8192);
-  const requestTimeoutMs = Number((config && config.requestTimeoutMs) || 300000);
+/** 构造模型供应商适配器（settings 按请求时读取，端口/key/超时变更即时生效）。 */
+function createAdapter(service, getKey, settings) {
   return new Ds2apiAdapter({
-    settings: () => ({ baseURL: service.baseUrl, apiKey, defaultMaxTokens, requestTimeoutMs }),
+    settings: () => ({
+      baseURL: service.baseUrl,
+      apiKey: getKey(),
+      defaultMaxTokens: settings.get().defaultMaxTokens,
+      requestTimeoutMs: settings.get().requestTimeoutMs,
+    }),
   });
+}
+
+/** 凭据状态：当前生效 key + 来源 + 是否已自动注入宿主凭据体系。 */
+function createCredentialState({ ctx, dataDir, bootstrapKey }) {
+  let currentKey = bootstrapKey;
+  let source = 'plugin-key';
+  let injected = false;
+  return {
+    name: CREDENTIAL_NAME,
+    get: () => ({ key: currentKey, source, injected }),
+    /**
+     * 重新解析生效 key（宿主凭据 → 环境变量 → 自举 key）并同步 config.json。
+     * @param {{ autoInject?: boolean }} [opts]
+     */
+    async refresh({ autoInject = false } = {}) {
+      const next = await resolveCredentialKey({
+        ctx,
+        dataDir,
+        bootstrapKey,
+        autoInject,
+        warn: (msg) => console.warn(`[${PLUGIN_NAME}] ${msg}`),
+      });
+      const changed = next.key !== currentKey;
+      currentKey = next.key;
+      source = next.source;
+      if (next.injected) injected = true;
+      return { ...next, changed };
+    },
+  };
 }
 
 /** 模型发现回调返回的条目形状（与宿主 llm 目录发现约定一致）。 */
@@ -130,14 +170,14 @@ function registerModelProvider(ctx, adapter) {
   return false;
 }
 
-/** 把前缀反代挂到宿主 WebServer（兼容 register({kind:'prefix'}) 与 use(path, fn) 两种 API）。 */
+/** 把（前缀）处理器挂到宿主 WebServer（兼容 register({kind:'prefix'}) 与 use(path, fn) 两种 API）。 */
 function mountWebServer(serverCtx, mountPath, handler) {
   const server = serverCtx && serverCtx.webServer;
   if (!server) return false;
   if (typeof server.register === 'function') {
     const doRegister = () => server.register({ kind: 'prefix', path: mountPath, handler });
     if (serverCtx && typeof serverCtx.effect === 'function') {
-      serverCtx.effect(() => doRegister(), `${PLUGIN_NAME}: panel proxy`);
+      serverCtx.effect(() => doRegister(), `${PLUGIN_NAME}: ${mountPath} route`);
     } else {
       doRegister();
     }
@@ -172,11 +212,34 @@ const plugin = {
       ...config,
     };
 
-    let service;
-    let apiKey = '';
     let dataDir = (cfg && cfg.dataDir) || path.join(pluginDir, 'data');
+    let bootstrapKey = '';
     try {
-      ({ dataDir, apiKey } = prepareDataDir(pluginDir, cfg));
+      ({ dataDir, bootstrapKey } = prepareDataDir(pluginDir, cfg));
+    } catch (err) {
+      console.error(`[${PLUGIN_NAME}] 数据目录准备失败: ${err.message}`);
+      this.registerSidebar(ctx, null, cfg);
+      return;
+    }
+
+    const settings = new PluginSettings(dataDir, {
+      defaultMaxTokens: cfg.defaultMaxTokens,
+      requestTimeoutMs: cfg.requestTimeoutMs,
+    });
+
+    // 凭据解析 + 自动注入宿主凭据体系（必须在子进程启动前完成，config.json 才会包含生效 key 的哈希）
+    const credential = createCredentialState({ ctx, dataDir, bootstrapKey });
+    try {
+      const resolved = await credential.refresh({ autoInject: true });
+      if (resolved.injected) {
+        console.log(`[${PLUGIN_NAME}] 已把插件自举 key 写入宿主凭据体系（${CREDENTIAL_NAME}），模型通道零配置可用`);
+      }
+    } catch (err) {
+      console.warn(`[${PLUGIN_NAME}] 凭据解析失败，回退到自举 key: ${err.message}`);
+    }
+
+    let service;
+    try {
       service = await startService(pluginDir, cfg, dataDir);
     } catch (err) {
       console.error(`[${PLUGIN_NAME}] 启动失败: ${err.message}`);
@@ -186,15 +249,37 @@ const plugin = {
     this.service = service;
 
     // 1) 模型供应商路由（DSH 模型选择器可直接选用 ds2api 模型）
+    let adapter;
     try {
-      const adapter = createAdapter(service, apiKey, cfg);
+      adapter = createAdapter(service, () => credential.get().key, settings);
       this.adapter = adapter;
       registerModelProvider(ctx, adapter);
     } catch (err) {
       console.warn(`[${PLUGIN_NAME}] 模型供应商注册失败（独立端口仍可用）: ${err.message}`);
     }
 
-    // 2) 宿主 webServer 前缀反代（对外只经宿主端口）
+    // 2) 宿主凭据变更（设置页保存 key / 环境变更）→ 同步 config.json；key 变了就重启服务
+    if (ctx && typeof ctx.on === 'function') {
+      try {
+        let queue = Promise.resolve();
+        ctx.on('credentials/reference-updated', () => {
+          queue = queue
+            .then(async () => {
+              const next = await credential.refresh({ autoInject: false });
+              if (!next.changed) return;
+              if (this.adapter && typeof this.adapter.invalidateCatalog === 'function') this.adapter.invalidateCatalog();
+              console.log(`[${PLUGIN_NAME}] 宿主凭据 ${CREDENTIAL_NAME} 已变更（来源: ${next.source}），重启服务使新 key 生效...`);
+              await service.restart();
+              console.log(`[${PLUGIN_NAME}] 服务已重启，新 key 生效`);
+            })
+            .catch((err) => console.warn(`[${PLUGIN_NAME}] 凭据变更处理失败: ${err.message}`));
+        });
+      } catch (err) {
+        console.warn(`[${PLUGIN_NAME}] 监听宿主凭据变更失败: ${err.message}`);
+      }
+    }
+
+    // 3) 宿主 webServer：/ds2api 前缀反代 + /api/ds2api 原生面板 API
     let mounted = false;
     try {
       if (ctx && typeof ctx.inject === 'function') {
@@ -206,13 +291,26 @@ const plugin = {
               `[${PLUGIN_NAME}] ✅ 已挂载至宿主 WebServer: ${mountPath}/（API: ${mountPath}/v1/... · 管理台: ${mountPath}/admin）`
             );
           }
+          const panelHandler = createPanelHandler({
+            ctx,
+            service,
+            getAdapter: () => this.adapter || adapter,
+            settings,
+            credential,
+            getMountPath: () => mountPath,
+            isHostMounted: () => mounted,
+            version: PLUGIN_VERSION,
+          });
+          if (mountWebServer(serverCtx, PANEL_MOUNT, panelHandler)) {
+            console.log(`[${PLUGIN_NAME}] ✅ 原生面板 API 已挂载: ${PANEL_MOUNT}/`);
+          }
         });
       }
     } catch (err) {
       console.warn(`[${PLUGIN_NAME}] webServer 挂载失败（保留独立端口）: ${err.message}`);
     }
 
-    // 3) 尝试向设置面板注册入口
+    // 4) 尝试向设置面板注册入口
     try {
       if (ctx && typeof ctx.inject === 'function') {
         ctx.inject(['settings'], (sCtx) => {
@@ -240,27 +338,47 @@ const plugin = {
     console.log(`[${PLUGIN_NAME}] activate：准备随引擎拉起 DS2API 后台服务...`);
     const pluginDir = __dirname;
     const config = (context && context.config) || {};
-    let service;
-    let apiKey = '';
+    const cfg = { mountPath: '/ds2api', ...config };
+    let dataDir = (cfg && cfg.dataDir) || path.join(pluginDir, 'data');
+    let bootstrapKey = '';
     try {
-      const prepared = prepareDataDir(pluginDir, config);
-      apiKey = prepared.apiKey;
-      service = await startService(pluginDir, config, prepared.dataDir);
+      ({ dataDir, bootstrapKey } = prepareDataDir(pluginDir, cfg));
+    } catch (err) {
+      console.error(`[${PLUGIN_NAME}] 数据目录准备失败: ${err.message}`);
+      this.service = null;
+      this.registerSidebar(context, null, cfg);
+      return;
+    }
+    const settings = new PluginSettings(dataDir, {
+      defaultMaxTokens: cfg.defaultMaxTokens,
+      requestTimeoutMs: cfg.requestTimeoutMs,
+    });
+    const compatCtx = context && typeof context.get === 'function' ? context : undefined;
+    const credential = createCredentialState({ ctx: compatCtx, dataDir, bootstrapKey });
+    try {
+      await credential.refresh({ autoInject: true });
+    } catch (err) {
+      console.warn(`[${PLUGIN_NAME}] 凭据解析失败，回退到自举 key: ${err.message}`);
+    }
+
+    let service;
+    try {
+      service = await startService(pluginDir, cfg, dataDir);
     } catch (err) {
       console.error(`[${PLUGIN_NAME}] 启动失败: ${err.message}`);
       this.service = service;
-      this.registerSidebar(context, null, { mountPath: '/ds2api' });
+      this.registerSidebar(context, null, cfg);
       return;
     }
     this.service = service;
     try {
-      const adapter = createAdapter(service, apiKey, config);
+      const adapter = createAdapter(service, () => credential.get().key, settings);
       this.adapter = adapter;
       registerModelProvider(context, adapter);
     } catch (err) {
       console.warn(`[${PLUGIN_NAME}] 模型供应商注册失败: ${err.message}`);
     }
-    this.registerSidebar(context, service, { mountPath: '/ds2api' });
+    this.registerSidebar(context, service, cfg);
   },
 
   registerSidebar(ctx, service, cfg, mounted = false) {
@@ -286,9 +404,9 @@ const plugin = {
           icon: 'server',
           render: () => ({ type: 'webview', html }),
         });
-        console.log(`[${PLUGIN_NAME}] 已注册侧边栏管理面板视图`);
+        console.log(`[${PLUGIN_NAME}] 已注册侧边栏管理面板视图（旧宿主 iframe 形态）`);
       } else {
-        console.log(`[${PLUGIN_NAME}] 当前宿主不支持侧边栏视图注册，跳过（服务不受影响）`);
+        console.log(`[${PLUGIN_NAME}] 当前宿主不支持 sidebar.registerView，跳过（原生面板由 lib/client.js 提供）`);
       }
     } catch (err) {
       console.warn(`[${PLUGIN_NAME}] 注册视图失败（不影响服务）: ${err.message}`);
@@ -305,7 +423,19 @@ const plugin = {
   },
 
   // 暴露给宿主/测试的内部工具
-  __internal: { createPrefixProxy, matchesPrefix, Ds2apiService, Ds2apiAdapter, ensurePluginKey },
+  __internal: {
+    createPrefixProxy,
+    matchesPrefix,
+    Ds2apiService,
+    Ds2apiAdapter,
+    ensurePluginKey,
+    createPanelHandler,
+    sameOrigin,
+    resolveCredentialKey,
+    PluginSettings,
+    CREDENTIAL_NAME,
+    PANEL_MOUNT,
+  },
 };
 
 module.exports = plugin;
