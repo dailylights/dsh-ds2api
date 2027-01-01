@@ -224,7 +224,8 @@ async function waitFor(fn, timeoutMs, label) {
   // ---- 3) webServer 挂载（register 形态）----
   const proxyPrefix = prefixes.find((r) => r.p === '/ds2api');
   const panelPrefix = prefixes.find((r) => r.p === '/api/ds2api');
-  assert(prefixes.length === 2 && proxyPrefix && panelPrefix, 'webServer.register({kind:prefix}) 挂载了 /ds2api 与 /api/ds2api');
+  const adminPrefix = prefixes.find((r) => r.p === '/admin');
+  assert(prefixes.length === 3 && proxyPrefix && panelPrefix && adminPrefix, 'webServer.register({kind:prefix}) 挂载了 /ds2api、/api/ds2api 与 /admin');
   const hostSrv = http.createServer((req, res) => {
     const pathname = (req.url || '').split('?')[0];
     const hit = prefixes.find((r) => plugin.__internal.matchesPrefix(pathname, r.p));
@@ -236,7 +237,28 @@ async function waitFor(fn, timeoutMs, label) {
   const h1 = await request(HOST_PORT, '/ds2api/healthz');
   assert(h1.status === 200, `宿主反代 /ds2api/healthz → ${h1.status}`);
   const h2 = await request(HOST_PORT, '/ds2api/admin');
-  assert(h2.status === 200 && h2.body.includes('<html'), `宿主反代 /ds2api/admin → ${h2.status}（SPA HTML）`);
+  assert(h2.status === 302 && h2.headers.location === '/admin', `旧地址 /ds2api/admin → ${h2.status} ${h2.headers.location}（302 到 /admin）`);
+  const h2b = await request(HOST_PORT, '/ds2api/admin/assets/index-DD4fIruY.js');
+  assert(h2b.status === 302 && h2b.headers.location === '/admin/assets/index-DD4fIruY.js', '旧子路径资源地址同样 302 到 /admin 下');
+  // 管理台根路径直通：HTML 引用的绝对 /admin/... 资源必须在宿主上全部可加载（否则页面白屏）
+  const adminPage = await request(HOST_PORT, '/admin');
+  assert(adminPage.status === 200 && adminPage.body.includes('<html'), `宿主 /admin 管理台 SPA HTML → ${adminPage.status}`);
+  const assetRefs = [...adminPage.body.matchAll(/(?:src|href)="(\/admin\/[^"]+)"/g)].map((m) => m[1]);
+  assert(
+    assetRefs.length >= 2 && assetRefs.some((u) => u.endsWith('.js')) && assetRefs.some((u) => u.endsWith('.css')),
+    `管理台 HTML 引用 ${assetRefs.length} 个绝对 /admin/ 资源（与前端写死路径一致）`
+  );
+  let assetsOk = 0;
+  for (const ref of assetRefs) {
+    const r = await request(HOST_PORT, ref);
+    if (r.status === 200) assetsOk += 1;
+  }
+  assert(assetsOk === assetRefs.length, `管理台全部静态资源经宿主 /admin 加载成功（${assetsOk}/${assetRefs.length}，JS/CSS/favicon）`);
+  const adminJsRef = assetRefs.find((u) => u.endsWith('.js'));
+  const adminJs = await request(HOST_PORT, adminJsRef);
+  assert(adminJs.body.includes('/admin/login'), '管理台 JS 内容原样透传（接口路径 /admin/login 未被改写）');
+  const adminApi = await request(HOST_PORT, '/admin/version', { authorization: 'Bearer sk-admin-test' });
+  assert(adminApi.status === 200 && adminApi.body.includes('current_version'), `管理台 API 经宿主 /admin 直通 → ${adminApi.status}`);
   // /v1/models 为公开路由；鉴权在 chat/completions 内执行
   const chatBody = JSON.stringify({ model: 'deepseek-v4-flash', messages: [{ role: 'user', content: 'hi' }], stream: false });
   const chatHeaders = { 'content-type': 'application/json' };
@@ -271,7 +293,10 @@ async function waitFor(fn, timeoutMs, label) {
   assert(st.status === 200 && st.data.ok === true, `面板 status → ${st.status}`);
   const sd = st.data;
   assert(sd.service && sd.service.ok === true && sd.service.port === PORT, '面板状态含服务运行信息');
-  assert(sd.service.mounted === true && sd.service.mountPath === '/ds2api' && sd.service.adminPath === '/ds2api/admin', '面板状态含宿主反代路径');
+  assert(
+    sd.service.mounted === true && sd.service.mountPath === '/ds2api' && sd.service.adminPath === '/admin' && sd.service.adminAlias === '/ds2api/admin',
+    '面板状态含宿主反代路径（管理台 /admin，旧地址 /ds2api/admin 自动跳转）'
+  );
   assert(sd.key && sd.key.configured === true && sd.key.source === 'plugin-key' && sd.key.autoInjected === true, '面板状态显示 key 已配置且已自动注入宿主凭据');
   assert(sd.key.masked && !sd.key.masked.includes(plainKey), '面板状态只返回掩码 key，不泄露明文');
   assert(Array.isArray(sd.models) && sd.models.some((m) => m.id === 'deepseek-v4-flash'), '面板状态含模型目录');
@@ -394,7 +419,13 @@ async function waitFor(fn, timeoutMs, label) {
     },
   };
   await plugin3.apply(ctx3, { port: 22345, adminKey: 'sk-admin-test', dataDir: DATA_USE, binaryPath: BIN });
-  assert(usedRoutes.length === 2 && usedRoutes.some((r) => r.p === '/ds2api') && usedRoutes.some((r) => r.p === '/api/ds2api'), 'webServer.use(path, fn) 旧形态挂载兼容（/ds2api + /api/ds2api）');
+  assert(
+    usedRoutes.length === 3 &&
+      usedRoutes.some((r) => r.p === '/ds2api') &&
+      usedRoutes.some((r) => r.p === '/api/ds2api') &&
+      usedRoutes.some((r) => r.p === '/admin'),
+    'webServer.use(path, fn) 旧形态挂载兼容（/ds2api + /api/ds2api + /admin）'
+  );
   const useHostPort = 22346;
   const useSrv = http.createServer((req, res) => {
     const pathname = (req.url || '').split('?')[0];
@@ -405,6 +436,8 @@ async function waitFor(fn, timeoutMs, label) {
   await new Promise((r) => useSrv.listen(useHostPort, '127.0.0.1', r));
   const u1 = await request(useHostPort, '/ds2api/healthz');
   assert(u1.status === 200, `use 形态宿主反代 /ds2api/healthz → ${u1.status}`);
+  const u1b = await request(useHostPort, '/admin');
+  assert(u1b.status === 200 && u1b.body.includes('<html'), `use 形态宿主 /admin 管理台 HTML → ${u1b.status}`);
   const u2 = await request(useHostPort, '/api/ds2api/', { host: `127.0.0.1:${useHostPort}`, origin: `http://127.0.0.1:${useHostPort}`, 'content-type': 'application/json' }, 'POST', JSON.stringify({ action: 'status' }));
   const u2data = (() => { try { return JSON.parse(u2.body); } catch { return null; } })();
   assert(u2.status === 200 && u2data && u2data.ok === true && u2data.service.ok === true, 'use 形态宿主面板 API 可用');
@@ -508,8 +541,11 @@ async function waitFor(fn, timeoutMs, label) {
     assert(strictModels.some((m) => m.id === 'deepseek-v4-flash'), '严格 cordis 宿主：模型发现返回真实模型');
     assert(strictSettings.includes('ds2api'), '严格 cordis 宿主：设置面板入口注册成功');
     assert(
-      strictPrefixes.length === 2 && strictPrefixes.some((r) => r.p === '/ds2api') && strictPrefixes.some((r) => r.p === '/api/ds2api'),
-      '严格 cordis 宿主：webServer 双前缀挂载成功'
+      strictPrefixes.length === 3 &&
+        strictPrefixes.some((r) => r.p === '/ds2api') &&
+        strictPrefixes.some((r) => r.p === '/api/ds2api') &&
+        strictPrefixes.some((r) => r.p === '/admin'),
+      '严格 cordis 宿主：webServer 三前缀挂载成功（/ds2api + /api/ds2api + /admin）'
     );
     assert(strictValues.get('DS2API_API_KEY') !== undefined, '严格 cordis 宿主：自举 key 仍写入宿主凭据体系');
     assert(

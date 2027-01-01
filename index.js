@@ -37,6 +37,8 @@ const { createPanelHandler, sameOrigin, PANEL_PREFIX } = require('./lib/panel');
 const PLUGIN_NAME = 'dsh-ds2api';
 const PLUGIN_VERSION = require('./package.json').version;
 const PANEL_MOUNT = PANEL_PREFIX.replace(/\/+$/, '');
+/** 管理台的同源挂载路径：ds2api 管理前端把 /admin/... 写死在资源/接口/路由中，必须挂在根上。 */
+const ADMIN_MOUNT = '/admin';
 
 /** 计算并准备数据目录，随后自举插件 API Key（须在子进程启动前完成，config 才会被加载）。 */
 function prepareDataDir(pluginDir, config) {
@@ -263,7 +265,7 @@ const plugin = {
       ({ dataDir, bootstrapKey } = prepareDataDir(pluginDir, cfg));
     } catch (err) {
       console.error(`[${PLUGIN_NAME}] 数据目录准备失败: ${err.message}`);
-      this.registerSidebar(ctx, null, cfg);
+      plugin.registerSidebar(ctx, null, cfg);
       return;
     }
 
@@ -288,16 +290,30 @@ const plugin = {
       service = await startService(pluginDir, cfg, dataDir);
     } catch (err) {
       console.error(`[${PLUGIN_NAME}] 启动失败: ${err.message}`);
-      this.registerSidebar(ctx, null, cfg);
+      plugin.registerSidebar(ctx, null, cfg);
       return;
     }
-    this.service = service;
+    plugin.service = service;
+    // 生命周期清理：cordis 卸载/重载插件时停止子进程（不依赖调用方的 this 绑定）
+    if (ctx && typeof ctx.effect === 'function') {
+      try {
+        ctx.effect(
+          () => () => {
+            try {
+              const pending = plugin.service && typeof plugin.service.stop === 'function' ? plugin.service.stop() : null;
+              if (pending && typeof pending.catch === 'function') pending.catch(() => {});
+            } catch {}
+          },
+          `${PLUGIN_NAME}: stop service`
+        );
+      } catch {}
+    }
 
     // 1) 模型供应商路由（DSH 模型选择器可直接选用 ds2api 模型）
     let adapter;
     try {
       adapter = createAdapter(service, () => credential.get().key, settings);
-      this.adapter = adapter;
+      plugin.adapter = adapter;
       registerModelProvider(ctx, adapter);
     } catch (err) {
       console.warn(`[${PLUGIN_NAME}] 模型供应商注册失败（独立端口仍可用）: ${err.message}`);
@@ -312,7 +328,7 @@ const plugin = {
             .then(async () => {
               const next = await credential.refresh({ autoInject: false });
               if (!next.changed) return;
-              if (this.adapter && typeof this.adapter.invalidateCatalog === 'function') this.adapter.invalidateCatalog();
+              if (plugin.adapter && typeof plugin.adapter.invalidateCatalog === 'function') plugin.adapter.invalidateCatalog();
               console.log(`[${PLUGIN_NAME}] 宿主凭据 ${CREDENTIAL_NAME} 已变更（来源: ${next.source}），重启服务使新 key 生效...`);
               await service.restart();
               console.log(`[${PLUGIN_NAME}] 服务已重启，新 key 生效`);
@@ -329,28 +345,62 @@ const plugin = {
     try {
       if (ctx && typeof ctx.inject === 'function') {
         ctx.inject(['webServer'], (serverCtx) => {
-          const mountPath = cfg.mountPath || '/ds2api';
-          if (mountWebServer(serverCtx, mountPath, createPrefixProxy({ prefix: mountPath, port: service.port }))) {
-            mounted = true;
-            console.log(
-              `[${PLUGIN_NAME}] ✅ 已挂载至宿主 WebServer: ${mountPath}/（API: ${mountPath}/v1/... · 管理台: ${mountPath}/admin）`
-            );
-          }
-          const panelHandler = createPanelHandler({
-            ctx,
-            service,
-            getAdapter: () => this.adapter || adapter,
-            settings,
-            credential,
-            getMountPath: () => mountPath,
-            isHostMounted: () => mounted,
-            version: PLUGIN_VERSION,
-          });
-          if (mountWebServer(serverCtx, PANEL_MOUNT, panelHandler)) {
-            console.log(`[${PLUGIN_NAME}] ✅ 原生面板 API 已挂载: ${PANEL_MOUNT}/`);
-          }
-          if (!mounted) {
-            console.log(`[${PLUGIN_NAME}] 宿主 webServer 未能挂载反代，保留本机端口 ${service.port} 直接访问`);
+          try {
+            const mountPath = cfg.mountPath || '/ds2api';
+
+            // 3a) 管理台直通：ds2api 管理前端把 /admin/... 绝对路径写死在静态资源引用、API 调用与
+            // React Router basename 中——从子路径（/ds2api/admin）加载时浏览器会去请求宿主根的
+            // /admin/assets/* 而 404 白屏。因此在宿主根上直接挂 /admin 原样透传到 ds2api 的 /admin，
+            // 路径完全一致，零重写、零改写前端。
+            if (
+              mountWebServer(
+                serverCtx,
+                ADMIN_MOUNT,
+                createPrefixProxy({ prefix: ADMIN_MOUNT, port: service.port, stripPrefix: false })
+              )
+            ) {
+              console.log(`[${PLUGIN_NAME}] ✅ 管理台已挂载至宿主: ${ADMIN_MOUNT}/（同源直通，资源/接口/路由均按 /admin 自洽）`);
+            }
+
+            // 3b) /ds2api 前缀反代（API 与健康检查）；旧地址 /ds2api/admin* 302 跳转到 /admin*
+            const baseProxy = createPrefixProxy({ prefix: mountPath, port: service.port });
+            const adminAlias = `${mountPath}/admin`;
+            const handleMount = (req, res) => {
+              const url = req.url || '/';
+              let suffix = null;
+              if (matchesPrefix(url, adminAlias)) suffix = url.slice(adminAlias.length);
+              else if (matchesPrefix(url, ADMIN_MOUNT)) suffix = url.slice(ADMIN_MOUNT.length);
+              if (suffix !== null) {
+                res.writeHead(302, { Location: `${ADMIN_MOUNT}${suffix}` });
+                res.end();
+                return;
+              }
+              baseProxy(req, res);
+            };
+            if (mountWebServer(serverCtx, mountPath, handleMount)) {
+              mounted = true;
+              console.log(
+                `[${PLUGIN_NAME}] ✅ 已挂载至宿主 WebServer: ${mountPath}/（API: ${mountPath}/v1/... · 管理台: ${ADMIN_MOUNT}）`
+              );
+            }
+            const panelHandler = createPanelHandler({
+              ctx,
+              service,
+              getAdapter: () => plugin.adapter || adapter,
+              settings,
+              credential,
+              getMountPath: () => mountPath,
+              isHostMounted: () => mounted,
+              version: PLUGIN_VERSION,
+            });
+            if (mountWebServer(serverCtx, PANEL_MOUNT, panelHandler)) {
+              console.log(`[${PLUGIN_NAME}] ✅ 原生面板 API 已挂载: ${PANEL_MOUNT}/`);
+            }
+            if (!mounted) {
+              console.log(`[${PLUGIN_NAME}] 宿主 webServer 未能挂载反代，保留本机端口 ${service.port} 直接访问`);
+            }
+          } catch (err) {
+            console.warn(`[${PLUGIN_NAME}] 宿主 webServer 路由挂载失败（保留独立端口）: ${err.message}`);
           }
         });
       } else {
@@ -376,7 +426,7 @@ const plugin = {
       }
     } catch {}
 
-    this.registerSidebar(ctx, service, cfg, mounted);
+    plugin.registerSidebar(ctx, service, cfg, mounted);
   },
 
   // ===== 模式 2：兼容生命周期入口 =====
@@ -391,8 +441,8 @@ const plugin = {
       ({ dataDir, bootstrapKey } = prepareDataDir(pluginDir, cfg));
     } catch (err) {
       console.error(`[${PLUGIN_NAME}] 数据目录准备失败: ${err.message}`);
-      this.service = null;
-      this.registerSidebar(context, null, cfg);
+      plugin.service = null;
+      plugin.registerSidebar(context, null, cfg);
       return;
     }
     const settings = new PluginSettings(dataDir, {
@@ -412,19 +462,19 @@ const plugin = {
       service = await startService(pluginDir, cfg, dataDir);
     } catch (err) {
       console.error(`[${PLUGIN_NAME}] 启动失败: ${err.message}`);
-      this.service = service;
-      this.registerSidebar(context, null, cfg);
+      plugin.service = service;
+      plugin.registerSidebar(context, null, cfg);
       return;
     }
-    this.service = service;
+    plugin.service = service;
     try {
       const adapter = createAdapter(service, () => credential.get().key, settings);
-      this.adapter = adapter;
+      plugin.adapter = adapter;
       registerModelProvider(context, adapter);
     } catch (err) {
       console.warn(`[${PLUGIN_NAME}] 模型供应商注册失败: ${err.message}`);
     }
-    this.registerSidebar(context, service, cfg);
+    plugin.registerSidebar(context, service, cfg);
   },
 
   registerSidebar(ctx, service, cfg, mounted = false) {
@@ -439,7 +489,7 @@ const plugin = {
              <div style="padding:8px 12px;font-size:12px;color:#64748b;border-bottom:1px solid #e2e8f0;">
                DS2API 后台服务运行中 ·
                <a href="${adminUrl}" target="_blank" style="color:#0ea5e9;">新窗口打开管理面板</a>
-               ${mounted ? ` · 也可经宿主访问 <code>${cfg.mountPath}/admin</code>` : ''}
+               ${mounted ? ` · 也可经宿主访问 <code>${ADMIN_MOUNT}</code>` : ''}
              </div>
              <iframe src="${adminUrl}" style="flex:1;border:0;width:100%;"></iframe>
            </div>`;
@@ -485,8 +535,8 @@ const plugin = {
   /** 兼容 cordis 作用域释放与旧生命周期两种停止方式 */
   async deactivate() {
     console.log(`[${PLUGIN_NAME}] 正在停止 DS2API 服务...`);
-    if (this.service) {
-      await this.service.stop();
+    if (plugin.service) {
+      await plugin.service.stop();
     }
     console.log(`[${PLUGIN_NAME}] 服务已停止`);
   },
@@ -504,6 +554,7 @@ const plugin = {
     PluginSettings,
     CREDENTIAL_NAME,
     PANEL_MOUNT,
+    ADMIN_MOUNT,
   },
 };
 

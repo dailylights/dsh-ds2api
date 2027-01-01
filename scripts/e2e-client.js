@@ -251,7 +251,7 @@ function findInTree(node, predicate, out = []) {
   const statusNode = findInTree(panelTree, (n) => typeof n.type === 'function' && n.type.name === 'StatusTab')[0];
   assert(statusNode, '状态页签组件被渲染');
   const sampleData = {
-    service: { ok: true, pid: 4321, port: 22218, baseURL: 'http://127.0.0.1:22218', mounted: true, mountPath: '/ds2api', adminPath: '/ds2api/admin' },
+    service: { ok: true, pid: 4321, port: 22218, baseURL: 'http://127.0.0.1:22218', mounted: true, mountPath: '/ds2api', adminPath: '/admin' },
     key: { configured: true, source: 'plugin-key', credentialName: 'DS2API_API_KEY', masked: 'sk-ds2…abcd', autoInjected: true },
     settings: { defaultMaxTokens: 8192, requestTimeoutMs: 300000 },
     admin: { ok: true },
@@ -289,7 +289,7 @@ function findInTree(node, predicate, out = []) {
   assert(consoleNode, '管理台页签组件被渲染');
   const consoleEl = renderComponent(consoleNode, { t: consoleNode.props.t, data: sampleData, scheme: 'light' });
   const consoleFrames = findInTree(consoleEl, (n) => n.type === 'iframe');
-  assert(consoleFrames.length === 1 && consoleFrames[0].props.src === '/ds2api/admin', '管理台 iframe 走宿主同源反代路径');
+  assert(consoleFrames.length === 1 && consoleFrames[0].props.src === '/admin', '管理台 iframe 走宿主同源 /admin 直通路径');
   const consoleNoSvc = renderComponent(consoleNode, { t: consoleNode.props.t, data: {}, scheme: 'light' });
   assert(textOf(consoleNoSvc).includes('管理台地址不可用'), '管理台页签在地址缺失时给出提示');
 
