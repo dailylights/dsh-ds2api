@@ -276,8 +276,10 @@ function findInTree(node, predicate, out = []) {
   assert(accountsNode, '账号页签组件被渲染');
   const accountsText = textOf(renderComponent(accountsNode, { t: accountsNode.props.t, data: sampleData, act: async () => ({ ok: true }), pending: '' }));
   assert(accountsText.includes('a@example.com') && accountsText.includes('已启用'), '账号页签渲染账号与状态');
+  assert(accountsText.includes('网页登录'), '账号页签提供网页登录（自动抓取）入口');
   const accountsEmpty = textOf(renderComponent(accountsNode, { t: accountsNode.props.t, data: { accounts: { items: [], total: 0 } }, act: async () => ({ ok: true }), pending: '' }));
   assert(accountsEmpty.includes('还没有 DeepSeek 账号'), '账号页签空状态引导去管理台');
+  assert(accountsEmpty.includes('网页登录'), '账号页签空状态也可直接网页登录');
 
   const settingsNode = findInTree(renderPanel('settings'), (n) => typeof n.type === 'function' && n.type.name === 'SettingsTab')[0];
   assert(settingsNode, '设置页签组件被渲染');

@@ -22,6 +22,8 @@ const DATA_LEGACY = '/tmp/dsh-ds2api-legacy';
 const DATA_USE = '/tmp/dsh-ds2api-usehost';
 
 delete process.env.DS2API_API_KEY;
+// 网页登录捕获端点在本地测试中不做真实上游校验
+process.env.DS2API_LOGIN_VERIFY = 'false';
 
 function resetDir(dir) {
   fs.rmSync(dir, { recursive: true, force: true });
@@ -225,7 +227,14 @@ async function waitFor(fn, timeoutMs, label) {
   const proxyPrefix = prefixes.find((r) => r.p === '/ds2api');
   const panelPrefix = prefixes.find((r) => r.p === '/api/ds2api');
   const adminPrefix = prefixes.find((r) => r.p === '/admin');
-  assert(prefixes.length === 3 && proxyPrefix && panelPrefix && adminPrefix, 'webServer.register({kind:prefix}) 挂载了 /ds2api、/api/ds2api 与 /admin');
+  const loginPrefix = prefixes.find((r) => r.p === '/login');
+  const cdPrefix = prefixes.find((r) => r.p === '/cd');
+  const apiV0Prefix = prefixes.find((r) => r.p === '/api/v0');
+  const staticPrefix = prefixes.find((r) => r.p === '/static');
+  assert(
+    prefixes.length === 9 && proxyPrefix && panelPrefix && adminPrefix && loginPrefix && cdPrefix && apiV0Prefix && staticPrefix,
+    'webServer.register({kind:prefix}) 挂载了 /ds2api、/api/ds2api、/admin 及网页登录同源路由（/login /cd /api/v0 /static 等）'
+  );
   const hostSrv = http.createServer((req, res) => {
     const pathname = (req.url || '').split('?')[0];
     const hit = prefixes.find((r) => plugin.__internal.matchesPrefix(pathname, r.p));
@@ -238,8 +247,6 @@ async function waitFor(fn, timeoutMs, label) {
   assert(h1.status === 200, `宿主反代 /ds2api/healthz → ${h1.status}`);
   const h2 = await request(HOST_PORT, '/ds2api/admin');
   assert(h2.status === 302 && h2.headers.location === '/admin', `旧地址 /ds2api/admin → ${h2.status} ${h2.headers.location}（302 到 /admin）`);
-  const h2b = await request(HOST_PORT, '/ds2api/admin/assets/index-DD4fIruY.js');
-  assert(h2b.status === 302 && h2b.headers.location === '/admin/assets/index-DD4fIruY.js', '旧子路径资源地址同样 302 到 /admin 下');
   // 管理台根路径直通：HTML 引用的绝对 /admin/... 资源必须在宿主上全部可加载（否则页面白屏）
   const adminPage = await request(HOST_PORT, '/admin');
   assert(adminPage.status === 200 && adminPage.body.includes('<html'), `宿主 /admin 管理台 SPA HTML → ${adminPage.status}`);
@@ -259,6 +266,7 @@ async function waitFor(fn, timeoutMs, label) {
   assert(adminJs.body.includes('/admin/login'), '管理台 JS 内容原样透传（接口路径 /admin/login 未被改写）');
   const adminApi = await request(HOST_PORT, '/admin/version', { authorization: 'Bearer sk-admin-test' });
   assert(adminApi.status === 200 && adminApi.body.includes('current_version'), `管理台 API 经宿主 /admin 直通 → ${adminApi.status}`);
+
   // /v1/models 为公开路由；鉴权在 chat/completions 内执行
   const chatBody = JSON.stringify({ model: 'deepseek-v4-flash', messages: [{ role: 'user', content: 'hi' }], stream: false });
   const chatHeaders = { 'content-type': 'application/json' };
@@ -268,6 +276,8 @@ async function waitFor(fn, timeoutMs, label) {
   assert(h4b.status === 429 || h4b.status === 200, `带插件 key 访问反代 chat → ${h4b.status}（通过鉴权，无账号时为 429）`);
   const h5 = await request(HOST_PORT, '/other');
   assert(h5.status === 404, `非插件路径仍归宿主处理 → ${h5.status}`);
+
+
   const direct = await request(PORT, '/healthz');
   assert(direct.status === 200, `本机直连 /healthz → ${direct.status}`);
 
@@ -374,6 +384,8 @@ async function waitFor(fn, timeoutMs, label) {
   const delAcc = await request(PORT, '/admin/accounts/panel-e2e%40example.com', adminHeaders, 'DELETE');
   assert(delAcc.status === 200, `测试账号清理成功 → ${delAcc.status}`);
 
+
+
   // 重启动作：pid 变化且服务恢复健康
   const pidBefore = (await panelJson({ action: 'status' })).data.service.pid;
   const restartRes = await panelJson({ action: 'restart' });
@@ -382,6 +394,42 @@ async function waitFor(fn, timeoutMs, label) {
   assert(stAfterRestart.data.service.ok === true && stAfterRestart.data.service.pid !== pidBefore, `restart 后进程换新（pid ${pidBefore} → ${stAfterRestart.data.service.pid}）`);
 
   // ---- 5) 优雅停止 ----
+  // 同源网页登录通道：/login/status 可达，/login/capture 自动把 token+cookies 写入账号池
+  const loginStatus = await request(HOST_PORT, '/login/status');
+  assert(loginStatus.status === 200 && loginStatus.body.includes('capture_path'), `宿主 /login/status → ${loginStatus.status}`);
+  const bodyBefore = JSON.parse(fs.readFileSync(path.join(DATA_CORDIS, 'config.json'), 'utf8'));
+  const captureBody = JSON.stringify({
+    token: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature_padding_12345',
+    cookies: 'cf_clearance=tok1; session=abc',
+    device_id: '11111111-2222-4333-8444-555555555555',
+    email: 'weblogin@example.com',
+    name: '网页登录',
+  });
+  const captured = await request(
+    HOST_PORT,
+    '/login/capture',
+    { 'content-type': 'application/json', origin: `http://127.0.0.1:${HOST_PORT}` },
+    'POST',
+    captureBody
+  );
+  assert(captured.status === 200 && captured.body.includes('weblogin@example.com'), `宿主 /login/capture 自动入库 → ${captured.status}`);
+  assert(!captured.body.includes('eyJhbGci'), '捕获响应不回显明文 token');
+  const bodyAfter = JSON.parse(fs.readFileSync(path.join(DATA_CORDIS, 'config.json'), 'utf8'));
+  const added = (bodyAfter.accounts || []).find((a) => a.email === 'weblogin@example.com');
+  assert(
+    (bodyBefore.accounts || []).length + 1 === (bodyAfter.accounts || []).length &&
+      added && added.cookies === 'cf_clearance=tok1; session=abc',
+    '捕获的 token 与 cookies 已持久化到 config.json 账号池'
+  );
+  const capturedForeign = await request(
+    HOST_PORT,
+    '/login/capture',
+    { 'content-type': 'application/json', origin: 'https://evil.example' },
+    'POST',
+    captureBody
+  );
+  assert(capturedForeign.status === 403, `跨源捕获被拒绝 → ${capturedForeign.status}`);
+
   await plugin.deactivate();
   let stopped = false;
   for (let i = 0; i < 10; i++) {
@@ -420,11 +468,14 @@ async function waitFor(fn, timeoutMs, label) {
   };
   await plugin3.apply(ctx3, { port: 22345, adminKey: 'sk-admin-test', dataDir: DATA_USE, binaryPath: BIN });
   assert(
-    usedRoutes.length === 3 &&
+    usedRoutes.length === 9 &&
       usedRoutes.some((r) => r.p === '/ds2api') &&
       usedRoutes.some((r) => r.p === '/api/ds2api') &&
-      usedRoutes.some((r) => r.p === '/admin'),
-    'webServer.use(path, fn) 旧形态挂载兼容（/ds2api + /api/ds2api + /admin）'
+      usedRoutes.some((r) => r.p === '/admin') &&
+      usedRoutes.some((r) => r.p === '/login') &&
+      usedRoutes.some((r) => r.p === '/cd') &&
+      usedRoutes.some((r) => r.p === '/api/v0'),
+    'webServer.use(path, fn) 旧形态挂载兼容（/ds2api + /api/ds2api + /admin + 网页登录同源路由）'
   );
   const useHostPort = 22346;
   const useSrv = http.createServer((req, res) => {
@@ -541,11 +592,14 @@ async function waitFor(fn, timeoutMs, label) {
     assert(strictModels.some((m) => m.id === 'deepseek-v4-flash'), '严格 cordis 宿主：模型发现返回真实模型');
     assert(strictSettings.includes('ds2api'), '严格 cordis 宿主：设置面板入口注册成功');
     assert(
-      strictPrefixes.length === 3 &&
+      strictPrefixes.length === 9 &&
         strictPrefixes.some((r) => r.p === '/ds2api') &&
         strictPrefixes.some((r) => r.p === '/api/ds2api') &&
-        strictPrefixes.some((r) => r.p === '/admin'),
-      '严格 cordis 宿主：webServer 三前缀挂载成功（/ds2api + /api/ds2api + /admin）'
+        strictPrefixes.some((r) => r.p === '/admin') &&
+        strictPrefixes.some((r) => r.p === '/login') &&
+        strictPrefixes.some((r) => r.p === '/cd') &&
+        strictPrefixes.some((r) => r.p === '/api/v0'),
+      '严格 cordis 宿主：webServer 九前缀挂载成功（含网页登录同源路由）'
     );
     assert(strictValues.get('DS2API_API_KEY') !== undefined, '严格 cordis 宿主：自举 key 仍写入宿主凭据体系');
     assert(

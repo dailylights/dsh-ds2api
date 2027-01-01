@@ -39,6 +39,11 @@ const PLUGIN_VERSION = require('./package.json').version;
 const PANEL_MOUNT = PANEL_PREFIX.replace(/\/+$/, '');
 /** 管理台的同源挂载路径：ds2api 管理前端把 /admin/... 写死在资源/接口/路由中，必须挂在根上。 */
 const ADMIN_MOUNT = '/admin';
+/** 网页登录同源代理所需前缀：DeepSeek 前端静态资源与登录 API 必须与 /login 同源，否则无法自动捕获 token。 */
+const LOGIN_MOUNT = '/login';
+const CD_MOUNT = '/cd';
+const UPSTREAM_API_MOUNT = '/api/v0';
+const UPSTREAM_STATIC_MOUNT = '/static';
 
 /** 计算并准备数据目录，随后自举插件 API Key（须在子进程启动前完成，config 才会被加载）。 */
 function prepareDataDir(pluginDir, config) {
@@ -360,6 +365,34 @@ const plugin = {
               )
             ) {
               console.log(`[${PLUGIN_NAME}] ✅ 管理台已挂载至宿主: ${ADMIN_MOUNT}/（同源直通，资源/接口/路由均按 /admin 自洽）`);
+            }
+
+            // 3a-2) 同源网页登录通道：/login 反代 DeepSeek 登录页并注入自动捕获脚本，
+            // 配套 /cd（静态资源）、/api/v0（登录接口）、/static /manifest.json /favicon.ico 一并同源透传。
+            // 用户登录完成后自动把 token+cookies 写入 ds2api 账号池，无需手工复制。
+            const loginRoutes = [
+              [LOGIN_MOUNT, '/login'],
+              [CD_MOUNT, '/cd（DeepSeek 前端静态资源）'],
+              [UPSTREAM_API_MOUNT, '/api/v0（DeepSeek 登录 API）'],
+              [UPSTREAM_STATIC_MOUNT, '/static'],
+              ['/manifest.json', '/manifest.json'],
+              ['/favicon.ico', '/favicon.ico'],
+            ];
+            for (const [route, label] of loginRoutes) {
+              try {
+                if (
+                  mountWebServer(
+                    serverCtx,
+                    route,
+                    createPrefixProxy({ prefix: route, port: service.port, stripPrefix: false })
+                  )
+                ) {
+                  console.log(`[${PLUGIN_NAME}] ✅ 网页登录同源路由已挂载: ${label}`);
+                }
+              } catch (err) {
+                // 个别前缀若被宿主自身占用不影响核心通道
+                console.warn(`[${PLUGIN_NAME}] 网页登录路由 ${route} 挂载跳过: ${err.message}`);
+              }
             }
 
             // 3b) /ds2api 前缀反代（API 与健康检查）；旧地址 /ds2api/admin* 302 跳转到 /admin*

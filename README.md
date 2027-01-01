@@ -11,6 +11,7 @@
 - **面板数据隔离**：浏览器只访问宿主同源 `POST /api/ds2api/`（sameOrigin 校验），由宿主端用 `adminKey` 代理访问 ds2api 管理端——adminKey 永不下发到前端
 - **cordis 严格注入兼容（v1.3.1）**：所有宿主服务（`llm` / `webServer` / `settings` / `credentials` / `sidebar`）均经 `ctx.get()` 或 `ctx.inject([...])` 作用域安全获取——修复 dsh-app 手机端 `cannot get property "llm" without inject` 导致模型供应商未注册的问题
 - **管理台 `/admin` 直通（v1.3.2）**：ds2api 管理前端把 `/admin/...` 绝对路径写死在静态资源引用、接口调用与 React Router basename 中，`/ds2api/admin` 子路径下资源会 404 白屏。现在宿主根 `/admin` 原样直通到 ds2api 管理台（资源/接口/路由完全自洽），旧地址 `/ds2api/admin*` 自动 `302` 到 `/admin*`；同时修复真实 cordis 下 `this` 未绑定导致插件 entry 未激活的 `this.registerSidebar is not a function` 错误
+- **网页登录自动抓取（v1.4.0）**：插件把 `/login`、`/cd`、`/api/v0`、`/static` 等同源前缀一并挂进宿主 WebServer，管理台「网页登录」及原生面板「账号 → 网页登录」可直接在手机/桌面浏览器打开 DeepSeek 官方登录页，用户按正常流程完成登录（含短信/图形二次验证与 WAF 挑战）后，自动抓取 `token` + `cookies` + `deviceId` 并写入账号池，无需手工复制；密码只在你与 DeepSeek 之间传输
 - **随引擎启动**：DSH 加载插件时自动拉起 ds2api 子进程，无需手动操作
 - **cordis 宿主集成**：`apply(ctx, config)` 入口，通过 `ctx.inject(['webServer'])` 把服务以 `/ds2api/` 前缀**反代挂进宿主 WebServer**（兼容 `server.register({kind:'prefix'})` 与 `server.use` 两种宿主 API）——外部只需宿主一个端口；ds2api 本体仅绑 `127.0.0.1`
 - **双模式兼容**：宿主只支持旧生命周期时走 `activate(context) / deactivate()`（独立端口 + 旧式侧边栏 iframe 兜底）；宿主没有 `llm` 服务时自动降级为纯服务模式；宿主没有 `credentials` 服务时回退到环境变量/自举 key
@@ -31,7 +32,7 @@
 
 对话请求由插件转换为 ds2api 的 `/v1/chat/completions`，流式返回（含 reasoning 思考块、工具调用、用量统计）。模型清单从 ds2api `/v1/models` 实时读取（10 秒缓存）；`-nothinking` 变体不进入选择器（可在 API 侧按需直用）。
 
-> 账号配置走**原生面板「完整管理台」页签**（同源 `/admin`）或新窗口打开管理台——在「账号管理」里添加 DeepSeek 账号后方可真正产出对话；没配账号时选择模型对话会得到 `429 no accounts configured` 提示，属预期行为。也可以在原生面板「账号」页签直接启用/禁用已有账号。
+> 账号配置推荐点击管理台「**网页登录**」（同源 `/login`，完成官方登录与二次验证后自动抓取 token/cookies 入池），也可在「账号管理」里用账号密码或手工 token 添加；没配账号时选择模型对话会得到 `429 no accounts configured` 提示，属预期行为。原生面板「账号」页签提供网页登录入口与启用/禁用开关。
 
 ## 原生面板
 
@@ -76,11 +77,11 @@ bash scripts/fetch-binaries.sh   # 下载当前平台二进制 + static 管理�
 
 ### 方法三：离线完整包（无需联网拉二进制）
 
-仓库 `dist/` 目录随仓库提交了完整打包版 `dsh-ds2api-1.3.2.zip`（约 44MB，内含**全平台** ds2api 二进制、`static/` 管理台资源、全部代码与脚本），解压即可用：
+仓库 `dist/` 目录随仓库提交了完整打包版 `dsh-ds2api-1.4.0.zip`（约 44MB，内含**全平台** ds2api 二进制、`static/` 管理台资源、全部代码与脚本），解压即可用：
 
 ```bash
 cd ~/.dsh/profiles/web          # DSH profile 目录（如 ~/.dsh/profiles/web）
-unzip /path/to/dsh-ds2api-1.3.2.zip   # 解压出 dsh-ds2api/ 目录
+unzip /path/to/dsh-ds2api-1.4.0.zip   # 解压出 dsh-ds2api/ 目录
 # 重启 DSH 引擎
 ```
 
@@ -145,7 +146,7 @@ dsh-ds2api/
 ├── lib/service.js         # 进程监督：启动/健康检查/崩溃重启/重启/优雅退出/端口预检
 ├── lib/proxy.js           # 前缀反代（剥前缀、流式透传 SSE）
 ├── lib/binary.js          # 平台二进制定位（bin/ds2api-<os>-<arch>）
-├── static/                # 管理面板静态资源（随仓库分发，克隆即可用）
+├── static/                # 管理面板静态资源（含网页登录弹窗，随仓库分发，克隆即可用）
 ├── scripts/build-binaries.sh   # 从 ds2api 源码交叉编译全平台 + static 同步
 ├── scripts/fetch-binaries.sh   # 从 GitHub Release 下载当前平台 + static 同步
 ├── scripts/package-plugin.sh   # 打离线完整包（dist/dsh-ds2api-<version>.zip / .tar.gz）
