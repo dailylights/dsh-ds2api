@@ -34,6 +34,25 @@ if find "$STAGE" \( -name 'config.json' -o -name 'plugin-key.json' -o -name 'set
   echo "检测到数据/密钥文件，拒绝打包" >&2; exit 1
 fi
 
+# 二进制一致性校验：内嵌 vcs.revision 必须等于 ds2api 源码 HEAD，且 vcs.modified 不能为 true
+SRC_DIR="${DS2API_SRC:-/workspace/repos/ds2api}"
+if [ -d "$SRC_DIR/.git" ]; then
+  EXPECTED_REV="$(cd "$SRC_DIR" && git rev-parse HEAD)"
+  for bin in "$STAGE"/bin/ds2api-*; do
+    REV="$(strings "$bin" | grep -m1 'vcs.revision=' | sed -E 's/.*vcs\.revision=([0-9a-f]+).*/\1/' || true)"
+    if [ "$REV" != "$EXPECTED_REV" ]; then
+      echo "二进制版本不一致: $(basename "$bin") vcs.revision=${REV:-<missing>} != ds2api HEAD ${EXPECTED_REV}" >&2
+      echo "请先在干净源码工作区运行 bash scripts/build-binaries.sh" >&2
+      exit 1
+    fi
+    if strings "$bin" | grep -q 'vcs.modified=true'; then
+      echo "二进制来自脏工作区 (vcs.modified=true): $(basename "$bin")，拒绝打包" >&2
+      exit 1
+    fi
+  done
+  echo "二进制一致性校验通过: vcs.revision=$EXPECTED_REV, vcs.modified=false ($(find "$STAGE/bin" -type f | wc -l) 个平台)"
+fi
+
 ZIP="$DIST/dsh-ds2api-$VERSION.zip"
 rm -f "$ZIP"
 ( cd "$STAGE_ROOT" && zip -rq "$ZIP" dsh-ds2api )

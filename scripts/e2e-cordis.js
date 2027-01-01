@@ -230,10 +230,9 @@ async function waitFor(fn, timeoutMs, label) {
   const loginPrefix = prefixes.find((r) => r.p === '/login');
   const cdPrefix = prefixes.find((r) => r.p === '/cd');
   const apiV0Prefix = prefixes.find((r) => r.p === '/api/v0');
-  const staticPrefix = prefixes.find((r) => r.p === '/static');
   assert(
-    prefixes.length === 9 && proxyPrefix && panelPrefix && adminPrefix && loginPrefix && cdPrefix && apiV0Prefix && staticPrefix,
-    'webServer.register({kind:prefix}) 挂载了 /ds2api、/api/ds2api、/admin 及网页登录同源路由（/login /cd /api/v0 /static 等）'
+    prefixes.length === 7 && proxyPrefix && panelPrefix && adminPrefix && loginPrefix && prefixes.some((r) => r.p === '/sign_in') && cdPrefix && apiV0Prefix && !prefixes.some((r) => ['/static', '/manifest.json', '/favicon.ico'].includes(r.p)),
+    'webServer.register({kind:prefix}) 挂载 7 个必要前缀（含 /login /sign_in /cd /api/v0），不抢注 /static /manifest.json /favicon.ico'
   );
   const hostSrv = http.createServer((req, res) => {
     const pathname = (req.url || '').split('?')[0];
@@ -307,6 +306,7 @@ async function waitFor(fn, timeoutMs, label) {
     sd.service.mounted === true && sd.service.mountPath === '/ds2api' && sd.service.adminPath === '/admin' && sd.service.adminAlias === '/ds2api/admin',
     '面板状态含宿主反代路径（管理台 /admin，旧地址 /ds2api/admin 自动跳转）'
   );
+  assert(sd.service.loginPath === '/login' && sd.upgrade && sd.upgrade.pending === false, '面板状态含网页登录入口且运行版本与磁盘一致');
   assert(sd.key && sd.key.configured === true && sd.key.source === 'plugin-key' && sd.key.autoInjected === true, '面板状态显示 key 已配置且已自动注入宿主凭据');
   assert(sd.key.masked && !sd.key.masked.includes(plainKey), '面板状态只返回掩码 key，不泄露明文');
   assert(Array.isArray(sd.models) && sd.models.some((m) => m.id === 'deepseek-v4-flash'), '面板状态含模型目录');
@@ -468,7 +468,7 @@ async function waitFor(fn, timeoutMs, label) {
   };
   await plugin3.apply(ctx3, { port: 22345, adminKey: 'sk-admin-test', dataDir: DATA_USE, binaryPath: BIN });
   assert(
-    usedRoutes.length === 9 &&
+    usedRoutes.length === 7 &&
       usedRoutes.some((r) => r.p === '/ds2api') &&
       usedRoutes.some((r) => r.p === '/api/ds2api') &&
       usedRoutes.some((r) => r.p === '/admin') &&
@@ -592,14 +592,14 @@ async function waitFor(fn, timeoutMs, label) {
     assert(strictModels.some((m) => m.id === 'deepseek-v4-flash'), '严格 cordis 宿主：模型发现返回真实模型');
     assert(strictSettings.includes('ds2api'), '严格 cordis 宿主：设置面板入口注册成功');
     assert(
-      strictPrefixes.length === 9 &&
+      strictPrefixes.length === 7 &&
         strictPrefixes.some((r) => r.p === '/ds2api') &&
         strictPrefixes.some((r) => r.p === '/api/ds2api') &&
         strictPrefixes.some((r) => r.p === '/admin') &&
         strictPrefixes.some((r) => r.p === '/login') &&
         strictPrefixes.some((r) => r.p === '/cd') &&
         strictPrefixes.some((r) => r.p === '/api/v0'),
-      '严格 cordis 宿主：webServer 九前缀挂载成功（含网页登录同源路由）'
+      '严格 cordis 宿主：webServer 七前缀挂载成功（含网页登录同源路由，不抢注通用前缀）'
     );
     assert(strictValues.get('DS2API_API_KEY') !== undefined, '严格 cordis 宿主：自举 key 仍写入宿主凭据体系');
     assert(

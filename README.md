@@ -11,7 +11,13 @@
 - **面板数据隔离**：浏览器只访问宿主同源 `POST /api/ds2api/`（sameOrigin 校验），由宿主端用 `adminKey` 代理访问 ds2api 管理端——adminKey 永不下发到前端
 - **cordis 严格注入兼容（v1.3.1）**：所有宿主服务（`llm` / `webServer` / `settings` / `credentials` / `sidebar`）均经 `ctx.get()` 或 `ctx.inject([...])` 作用域安全获取——修复 dsh-app 手机端 `cannot get property "llm" without inject` 导致模型供应商未注册的问题
 - **管理台 `/admin` 直通（v1.3.2）**：ds2api 管理前端把 `/admin/...` 绝对路径写死在静态资源引用、接口调用与 React Router basename 中，`/ds2api/admin` 子路径下资源会 404 白屏。现在宿主根 `/admin` 原样直通到 ds2api 管理台（资源/接口/路由完全自洽），旧地址 `/ds2api/admin*` 自动 `302` 到 `/admin*`；同时修复真实 cordis 下 `this` 未绑定导致插件 entry 未激活的 `this.registerSidebar is not a function` 错误
-- **网页登录自动抓取（v1.4.0）**：插件把 `/login`、`/cd`、`/api/v0`、`/static` 等同源前缀一并挂进宿主 WebServer，管理台「网页登录」及原生面板「账号 → 网页登录」可直接在手机/桌面浏览器打开 DeepSeek 官方登录页，用户按正常流程完成登录（含短信/图形二次验证与 WAF 挑战）后，自动抓取 `token` + `cookies` + `deviceId` 并写入账号池，无需手工复制；密码只在你与 DeepSeek 之间传输
+- **网页登录自动抓取（v1.4.0）**：插件把 `/login`、`/cd`、`/api/v0` 最小同源前缀挂进宿主 WebServer，管理台「网页登录」及原生面板「账号 → 网页登录」可直接在手机/桌面浏览器打开 DeepSeek 官方登录页，用户按正常流程完成登录（含短信/图形二次验证与 WAF 挑战）后，自动抓取 `token` + `cookies` + `deviceId` 并写入账号池，无需手工复制；密码只在你与 DeepSeek 之间传输
+- **实测缺陷修复（v1.4.1）**：
+  - 进程监督：首次启动写 `data/ds2api.pid` 并以 detached 进程组运行；宿主被 SIGKILL 后残留子进程仍健康时新实例**直接复用**（不再报「端口已被占用」），停止/重启时按 pidfile 精确回收孤儿
+  - WAF 429 降级：出口 IP 被 `chat.deepseek.com` WAF 拦截（429 `server: CW`）时，`/login` 返回同源引导页（打开官方登录页 + 粘贴 token/Cookie 自动解析导入），并支持 `DS2API_LOGIN_PROXY` 自定义出口代理
+  - 二进制一致性：打包前校验所有平台二进制 `vcs.revision` 与源码 HEAD 一致且 `vcs.modified=false`；不再发出落后提交的构建
+  - 命名空间收敛：不再抢注 `/static`、`/manifest.json`、`/favicon.ico`；可通过 `mountRootLogin:false` 关闭 `/login`、`/sign_in`、`/cd`、`/api/v0` 根挂载；面板检测磁盘版本与运行版本不一致时提示重启宿主
+
 - **随引擎启动**：DSH 加载插件时自动拉起 ds2api 子进程，无需手动操作
 - **cordis 宿主集成**：`apply(ctx, config)` 入口，通过 `ctx.inject(['webServer'])` 把服务以 `/ds2api/` 前缀**反代挂进宿主 WebServer**（兼容 `server.register({kind:'prefix'})` 与 `server.use` 两种宿主 API）——外部只需宿主一个端口；ds2api 本体仅绑 `127.0.0.1`
 - **双模式兼容**：宿主只支持旧生命周期时走 `activate(context) / deactivate()`（独立端口 + 旧式侧边栏 iframe 兜底）；宿主没有 `llm` 服务时自动降级为纯服务模式；宿主没有 `credentials` 服务时回退到环境变量/自举 key
@@ -73,15 +79,17 @@ cd dsh-ds2api
 bash scripts/fetch-binaries.sh   # 下载当前平台二进制 + static 管理面板资源
 ```
 
+> ⚠️ 升级插件代码后**必须重启 DSH 宿主**（无 HMR），否则旧 supervisor 仍占用端口且新路由不会挂载；面板检测到运行版本落后于磁盘版本时会给出黄色提示。
+
 重启 DSH 引擎即可。
 
 ### 方法三：离线完整包（无需联网拉二进制）
 
-仓库 `dist/` 目录随仓库提交了完整打包版 `dsh-ds2api-1.4.0.zip`（约 44MB，内含**全平台** ds2api 二进制、`static/` 管理台资源、全部代码与脚本），解压即可用：
+仓库 `dist/` 目录随仓库提交了完整打包版 `dsh-ds2api-1.4.1.zip`（约 44MB，内含**全平台** ds2api 二进制、`static/` 管理台资源、全部代码与脚本），解压即可用：
 
 ```bash
 cd ~/.dsh/profiles/web          # DSH profile 目录（如 ~/.dsh/profiles/web）
-unzip /path/to/dsh-ds2api-1.4.0.zip   # 解压出 dsh-ds2api/ 目录
+unzip /path/to/dsh-ds2api-1.4.1.zip   # 解压出 dsh-ds2api/ 目录
 # 重启 DSH 引擎
 ```
 
@@ -113,6 +121,7 @@ bash scripts/build-binaries.sh /path/to/ds2api
 | `port` | `22218` | ds2api 本机端口（cordis 模式下仅 127.0.0.1 可达） |
 | `host` | cordis 模式 `127.0.0.1` / 兼容模式 `0.0.0.0` | 绑定地址（需 fork ≥ 含 `DS2API_HOST` 支持的构建） |
 | `mountPath` | `/ds2api` | 宿主 WebServer 挂载前缀 |
+| `mountRootLogin` | `true` | 是否在宿主根挂 `/login`、`/sign_in`、`/cd`、`/api/v0` 同源登录路由；宿主命名空间冲突时设 `false`（独立端口仍可用） |
 | `adminKey` | 自动生成 | 管理台密钥（启动日志中会打印；不下发前端） |
 | `binaryPath` | 自动探测 | 显式指定 ds2api 可执行文件路径 |
 | `dataDir` | 插件 `data/` | 配置、日志、插件 key 与设置目录 |
@@ -125,6 +134,8 @@ bash scripts/build-binaries.sh /path/to/ds2api
 |---|---|
 | `DS2API_API_KEY` | 模型通道 API key（优先级低于宿主凭据、高于自举 key；与宿主凭据同名） |
 | `DS2API_PORT` | 未配置 `port` 时的端口回退 |
+| `DS2API_LOGIN_PROXY` | 空 | `/login` 同源反代的出口代理（如 `http://127.0.0.1:7890`），出口 IP 被 WAF 429 时使用 |
+| `DS2API_LOGIN_VERIFY` | `true` | 捕获 token 时是否调用上游 `/api/v0/users/me` 校验 |
 
 ## 目录结构
 
@@ -143,7 +154,7 @@ dsh-ds2api/
 ├── lib/settings.js        # 面板可调设置（data/settings.json，0600）
 ├── lib/panel.js           # 宿主端面板 API（/api/ds2api/：状态/模型/账号启停/设置/重启/key 管理，sameOrigin）
 ├── lib/client.js          # 浏览器端原生 React 面板（slots：sidebar.panellist / main / plugins.bundle.config）
-├── lib/service.js         # 进程监督：启动/健康检查/崩溃重启/重启/优雅退出/端口预检
+├── lib/service.js         # 进程监督：pidfile/detached/健康复用/孤儿回收/崩溃重启/优雅退出
 ├── lib/proxy.js           # 前缀反代（剥前缀、流式透传 SSE）
 ├── lib/binary.js          # 平台二进制定位（bin/ds2api-<os>-<arch>）
 ├── static/                # 管理面板静态资源（含网页登录弹窗，随仓库分发，克隆即可用）

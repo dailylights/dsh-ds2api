@@ -10,6 +10,15 @@ OUT_DIR="${PLUGIN_DIR}/bin"
 mkdir -p "${OUT_DIR}"
 cd "${SRC_DIR}"
 
+# 保证内嵌 vcs.revision = 已提交 HEAD 且 vcs.modified=false（打包脚本会强校验）
+if [ "${BUILD_ALLOW_DIRTY:-0}" != "1" ]; then
+  if [ -n "$(git status --porcelain)" ]; then
+    echo "错误：ds2api 源码工作区不干净，构建会带上 vcs.modified=true。" >&2
+    echo "请先提交所有改动，或在确认仅调试时设置 BUILD_ALLOW_DIRTY=1。" >&2
+    exit 1
+  fi
+fi
+
 # WebUI 静态资源：管理面板从磁盘 static/admin 加载（无 embed），
 # 与二进制同仓分发到插件根目录（运行时经 exeDir/../static/admin 兜底命中）
 echo "==> 构建 WebUI（若尚未构建）"
