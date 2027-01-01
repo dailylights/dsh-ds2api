@@ -417,6 +417,136 @@ async function waitFor(fn, timeoutMs, label) {
   assert(stopped3, '无 llm 宿主场景 deactivate 已停止');
   useSrv.close();
 
+  // ===== 严格 cordis 宿主（dsh-app 手机端实测形态）：未声明服务属性访问必须抛错 =====
+  // 复现 "cannot get property \"llm\" without inject" / "sidebar without inject"：
+  // ctx 用 Proxy 拦截属性访问，服务只能经 ctx.get(name) 或 ctx.inject([name], scoped => ...) 取得。
+  {
+    const DATA_STRICT = '/tmp/dsh-ds2api-strict';
+    resetDir(DATA_STRICT);
+    const plugin4 = require('../index.js');
+    const strictState = { adapters: [], configurable: [], discoveryNs: null, discoveryFn: null, emitted: 0 };
+    const strictLlm = {
+      registerAdapter(routes, adapter) {
+        strictState.adapters.push({ routes, adapter });
+        return { dispose() {} };
+      },
+      registerConfigurableProviders(list) {
+        strictState.configurable.push(...list);
+      },
+      registerModelDiscovery(ns, fn) {
+        strictState.discoveryNs = ns;
+        strictState.discoveryFn = fn;
+      },
+      emitAdaptersUpdated() {
+        strictState.emitted += 1;
+      },
+    };
+    const strictPrefixes = [];
+    const strictSettings = [];
+    const strictValues = new Map();
+    const strictSeam = {
+      async resolve(name) { return strictValues.get(name); },
+      async set(name, value) { strictValues.set(name, value); },
+      async unset(name) { strictValues.delete(name); },
+    };
+    const target = {
+      fiber: { entry: { options: { id: 'ds2api' } } },
+      effect(fn) { return fn(); },
+      inject(deps, cb) {
+        const name = deps[0];
+        if (name === 'llm') {
+          const scoped = { llm: strictLlm };
+          cb(scoped);
+        } else if (name === 'webServer') {
+          const scoped = {
+            webServer: {
+              register(entry) {
+                if (entry && entry.kind === 'prefix') strictPrefixes.push({ p: entry.path, fn: entry.handler });
+                return { dispose() {} };
+              },
+            },
+          };
+          cb(scoped);
+        } else if (name === 'settings') {
+          cb({ settings: { register: (id) => strictSettings.push(id) } });
+        }
+        // sidebar 服务在现代宿主不存在：不回调
+      },
+      get(name) {
+        return name === 'credentials' ? strictSeam : undefined;
+      },
+      on() {},
+    };
+    const guarded = new Set(['llm', 'sidebar', 'settings', 'webServer', 'credentials']);
+    const strictCtx = new Proxy(target, {
+      get(obj, prop) {
+        if (typeof prop === 'string' && guarded.has(prop)) {
+          throw new Error(`cannot get property "${prop}" without inject`);
+        }
+        return obj[prop];
+      },
+    });
+
+    const capturedWarn = [];
+    const origWarn = console.warn;
+    const origError = console.error;
+    console.warn = (...args) => { capturedWarn.push(args.join(' ')); };
+    console.error = (...args) => { capturedWarn.push(args.join(' ')); };
+    try {
+      await plugin4.apply(strictCtx, { port: 22347, adminKey: 'sk-admin-test', dataDir: DATA_STRICT, binaryPath: BIN });
+    } finally {
+      console.warn = origWarn;
+      console.error = origError;
+    }
+
+    assert(
+      strictState.adapters.length === 1 && strictState.adapters[0].routes[0] === 'ds2api',
+      '严格 cordis 宿主：模型供应商经 inject 作用域注册成功（不再报 llm without inject）'
+    );
+    assert(strictState.discoveryNs === 'ds2api' && typeof strictState.discoveryFn === 'function', '严格 cordis 宿主：模型发现回调注册成功');
+    const strictModels = await strictState.discoveryFn();
+    assert(strictModels.some((m) => m.id === 'deepseek-v4-flash'), '严格 cordis 宿主：模型发现返回真实模型');
+    assert(strictSettings.includes('ds2api'), '严格 cordis 宿主：设置面板入口注册成功');
+    assert(
+      strictPrefixes.length === 2 && strictPrefixes.some((r) => r.p === '/ds2api') && strictPrefixes.some((r) => r.p === '/api/ds2api'),
+      '严格 cordis 宿主：webServer 双前缀挂载成功'
+    );
+    assert(strictValues.get('DS2API_API_KEY') !== undefined, '严格 cordis 宿主：自举 key 仍写入宿主凭据体系');
+    assert(
+      !capturedWarn.some((line) => /模型供应商注册失败|注册视图失败|cannot get property|llm 服务注入失败/.test(line)),
+      `严格 cordis 宿主：无 inject 相关报错（warnings=${capturedWarn.length}）`
+    );
+    const strictHealth = await request(22347, '/healthz');
+    assert(strictHealth.status === 200, `严格 cordis 宿主：服务健康 → ${strictHealth.status}`);
+    const strictHostPort = 22348;
+    const strictSrv = http.createServer((req, res) => {
+      const pathname = (req.url || '').split('?')[0];
+      const hit = strictPrefixes.find((r) => plugin4.__internal.matchesPrefix(pathname, r.p));
+      if (hit) return hit.fn(req, res);
+      res.writeHead(404); res.end('host: not found');
+    });
+    await new Promise((r) => strictSrv.listen(strictHostPort, '127.0.0.1', r));
+    const strictPanel = await request(
+      strictHostPort,
+      '/api/ds2api/',
+      { host: `127.0.0.1:${strictHostPort}`, origin: `http://127.0.0.1:${strictHostPort}`, 'content-type': 'application/json' },
+      'POST',
+      JSON.stringify({ action: 'status' })
+    );
+    const strictPanelData = (() => { try { return JSON.parse(strictPanel.body); } catch { return null; } })();
+    assert(strictPanel.status === 200 && strictPanelData && strictPanelData.ok === true && strictPanelData.service.ok === true, '严格 cordis 宿主：面板 API 经宿主反代可用');
+    assert(strictPanelData.key && strictPanelData.key.configured === true, '严格 cordis 宿主：面板状态读到已配置 key');
+    await plugin4.deactivate();
+    let stopped4 = false;
+    for (let i = 0; i < 10; i++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      try { await request(22347, '/healthz'); } catch { stopped4 = true; break; }
+    }
+    assert(stopped4, '严格 cordis 宿主：deactivate 已停止');
+    strictSrv.close();
+    fs.rmSync(DATA_STRICT, { recursive: true, force: true });
+  }
+
   console.log('\n全部端到端断言通过 ✅');
   process.exit(0);
 })().catch((err) => { console.error('❌ E2E 失败:', err.message); process.exit(1); });

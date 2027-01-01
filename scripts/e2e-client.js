@@ -50,7 +50,7 @@ function findInTree(node, predicate, out = []) {
 (async () => {
   // ---- 0) package.json 的 client 声明 ----
   const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf8'));
-  assert(pkg.version === '1.3.0', `package.json 版本 v${pkg.version}`);
+  assert(/^\d+\.\d+\.\d+$/.test(pkg.version), `package.json 版本 v${pkg.version}`);
   assert(pkg.exports && pkg.exports['./client'] === './lib/client.js', 'exports 暴露 ./client → lib/client.js');
   assert(pkg.dsh && pkg.dsh.client && pkg.dsh.client.platform === 'web' && pkg.dsh.client.immediately === true, 'dsh.client 声明 platform=web, immediately=true');
   assert(Array.isArray(pkg.dsh.client.inject) && pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-slots'), 'dsh.client.inject 声明 ui-slots');

@@ -114,14 +114,55 @@ function discoveryItems(models) {
 }
 
 /**
+ * 安全获取宿主服务。
+ *
+ * cordis 的上下文对未通过 inject 声明的服务做了访问保护：直接读 `ctx.llm` / `ctx.sidebar`
+ * 会抛出 `cannot get property "llm" without inject`。因此统一走 `ctx.get(name)`（可选服务查询），
+ * 拿不到再尝试属性访问（旧式普通对象 context），任何异常都吞掉。
+ */
+function getService(ctx, name) {
+  if (!ctx) return undefined;
+  try {
+    if (typeof ctx.get === 'function') {
+      const value = ctx.get(name);
+      if (value !== undefined && value !== null) return value;
+    }
+  } catch {
+    // 某些 cordis 版本 ctx.get 也可能要求声明；忽略，退回属性访问
+  }
+  try {
+    const value = ctx[name];
+    if (value !== undefined && value !== null) return value;
+  } catch {
+    // 未注入时 cordis 访问服务属性会抛错：视为没有该服务
+  }
+  return undefined;
+}
+
+/** 宿主 web 端/LLM 注册所需的服务名清单（也用于文档与测试）。 */
+const OPTIONAL_SERVICES = Object.freeze(['llm', 'webServer', 'settings', 'credentials', 'sidebar']);
+
+/**
  * 向宿主 llm 内核注册模型供应商路由。
- * 支持两种时序：apply 时 ctx.llm 已就绪（直接注册），或经 ctx.inject(['llm']) 延迟取得。
+ *
+ * 时序与兼容：
+ *  - 直接可取（ctx.get('llm') / 旧式 context.llm）→ 立即注册；
+ *  - cordis 严格宿主：必须在 ctx.inject(['llm'], scoped => ...) 的注入作用域内访问服务，
+ *    绝不能直接读未声明的 ctx.llm（会抛 "cannot get property llm without inject"）。
  */
 function registerModelProvider(ctx, adapter) {
   let bound = false;
-  const bind = (llm) => {
+  const bind = (llm, scope) => {
     if (bound || !llm || typeof llm.registerAdapter !== 'function') return false;
-    const ns = ctx?.fiber?.entry?.options?.id ?? DS2API_ROUTE;
+    let ns = DS2API_ROUTE;
+    try {
+      const fromScope = scope && scope.fiber && scope.fiber.entry && scope.fiber.entry.options && scope.fiber.entry.options.id;
+      const fromRoot = ctx && ctx.fiber && ctx.fiber.entry && ctx.fiber.entry.options && ctx.fiber.entry.options.id;
+      const id = fromScope || fromRoot;
+      if (typeof id === 'string' && id !== '') ns = id;
+    } catch {
+      // fiber 不可读时使用滚动路由名
+    }
     const registration = llm.registerAdapter([DS2API_ROUTE], adapter);
     if (ctx && typeof ctx.effect === 'function') {
       ctx.effect(
@@ -157,14 +198,18 @@ function registerModelProvider(ctx, adapter) {
     return true;
   };
 
-  if (bind(ctx?.llm)) return true;
+  // 1) 直接可取得服务（旧式 context / 未受保护的可选服务查询）
+  const direct = getService(ctx, 'llm');
+  if (bind(direct, ctx)) return true;
+
+  // 2) cordis 严格宿主：经 inject 作用域取得 llm
   if (ctx && typeof ctx.inject === 'function') {
     try {
-      ctx.inject(['llm'], (lc) => {
-        bind(lc?.llm);
+      ctx.inject(['llm'], (scoped) => {
+        bind(getService(scoped, 'llm'), scoped);
       });
     } catch (err) {
-      console.warn(`[${PLUGIN_NAME}] llm 服务注入失败: ${err.message}`);
+      console.warn(`[${PLUGIN_NAME}] llm 服务注入失败（模型供应商未注册）: ${err.message}`);
     }
   }
   return false;
@@ -172,7 +217,7 @@ function registerModelProvider(ctx, adapter) {
 
 /** 把（前缀）处理器挂到宿主 WebServer（兼容 register({kind:'prefix'}) 与 use(path, fn) 两种 API）。 */
 function mountWebServer(serverCtx, mountPath, handler) {
-  const server = serverCtx && serverCtx.webServer;
+  const server = getService(serverCtx, 'webServer');
   if (!server) return false;
   if (typeof server.register === 'function') {
     const doRegister = () => server.register({ kind: 'prefix', path: mountPath, handler });
@@ -304,7 +349,12 @@ const plugin = {
           if (mountWebServer(serverCtx, PANEL_MOUNT, panelHandler)) {
             console.log(`[${PLUGIN_NAME}] ✅ 原生面板 API 已挂载: ${PANEL_MOUNT}/`);
           }
+          if (!mounted) {
+            console.log(`[${PLUGIN_NAME}] 宿主 webServer 未能挂载反代，保留本机端口 ${service.port} 直接访问`);
+          }
         });
+      } else {
+        console.log(`[${PLUGIN_NAME}] 当前宿主不支持服务注入，未挂载 webServer 反代（保留本机端口 ${service.port}）`);
       }
     } catch (err) {
       console.warn(`[${PLUGIN_NAME}] webServer 挂载失败（保留独立端口）: ${err.message}`);
@@ -314,8 +364,9 @@ const plugin = {
     try {
       if (ctx && typeof ctx.inject === 'function') {
         ctx.inject(['settings'], (sCtx) => {
-          if (sCtx && sCtx.settings && typeof sCtx.settings.register === 'function') {
-            sCtx.settings.register('ds2api', {
+          const settingsService = getService(sCtx, 'settings');
+          if (settingsService && typeof settingsService.register === 'function') {
+            settingsService.register('ds2api', {
               title: 'DS2API 服务',
               description: 'DeepSeek → OpenAI/Claude/Gemini 兼容 API · 模型供应商 ds2api',
               schema: {},
@@ -326,11 +377,6 @@ const plugin = {
     } catch {}
 
     this.registerSidebar(ctx, service, cfg, mounted);
-
-    console.log(
-      `[${PLUGIN_NAME}] 服务就绪: 本机 http://127.0.0.1:${service.port}` +
-        (mounted ? `（对外经宿主 ${cfg.mountPath}/ 反代）` : '（宿主未提供 webServer，直接使用本机端口）')
-    );
   },
 
   // ===== 模式 2：兼容生命周期入口 =====
@@ -382,15 +428,14 @@ const plugin = {
   },
 
   registerSidebar(ctx, service, cfg, mounted = false) {
-    try {
-      const adminUrl = service ? `http://127.0.0.1:${service.port}/admin` : null;
-      const html = !service
-        ? `<div style="padding:12px;font-size:12px;color:#b91c1c;">
+    const adminUrl = service ? `http://127.0.0.1:${service.port}/admin` : null;
+    const html = !service
+      ? `<div style="padding:12px;font-size:12px;color:#b91c1c;">
              <h4>⚠️ DS2API 启动失败</h4>
              <p>请查看 DSH 日志中的 [${PLUGIN_NAME}] 输出。</p>
              <p>常见原因：缺少平台二进制（运行 <code>scripts/build-binaries.sh</code> 或 <code>scripts/fetch-binaries.sh</code>）。</p>
            </div>`
-        : `<div style="display:flex;flex-direction:column;height:100%;">
+      : `<div style="display:flex;flex-direction:column;height:100%;">
              <div style="padding:8px 12px;font-size:12px;color:#64748b;border-bottom:1px solid #e2e8f0;">
                DS2API 后台服务运行中 ·
                <a href="${adminUrl}" target="_blank" style="color:#0ea5e9;">新窗口打开管理面板</a>
@@ -398,16 +443,40 @@ const plugin = {
              </div>
              <iframe src="${adminUrl}" style="flex:1;border:0;width:100%;"></iframe>
            </div>`;
-      if (ctx && ctx.sidebar && typeof ctx.sidebar.registerView === 'function') {
-        ctx.sidebar.registerView('ds2api-admin', {
+    const doRegister = (sidebar) => {
+      if (!sidebar || typeof sidebar.registerView !== 'function') return false;
+      try {
+        sidebar.registerView('ds2api-admin', {
           title: 'DS2API 服务',
           icon: 'server',
           render: () => ({ type: 'webview', html }),
         });
         console.log(`[${PLUGIN_NAME}] 已注册侧边栏管理面板视图（旧宿主 iframe 形态）`);
-      } else {
-        console.log(`[${PLUGIN_NAME}] 当前宿主不支持 sidebar.registerView，跳过（原生面板由 lib/client.js 提供）`);
+        return true;
+      } catch (err) {
+        console.warn(`[${PLUGIN_NAME}] sidebar.registerView 调用失败（不影响服务）: ${err.message}`);
+        return false;
       }
+    };
+    try {
+      // 先走安全服务获取：cordis 严格宿主直接读 ctx.sidebar 会抛 "cannot get property sidebar without inject"
+      if (doRegister(getService(ctx, 'sidebar'))) return;
+      // sidebar 可能是稍后才出现的服务：经注入作用域等待（没有该服务的宿主不会回调）
+      if (ctx && typeof ctx.inject === 'function') {
+        let attempted = false;
+        try {
+          ctx.inject(['sidebar'], (scoped) => {
+            attempted = true;
+            if (!doRegister(getService(scoped, 'sidebar'))) {
+              console.log(`[${PLUGIN_NAME}] 宿主 sidebar 服务不支持 registerView，跳过（原生面板由 lib/client.js slots 提供）`);
+            }
+          });
+        } catch {}
+        if (attempted) return;
+        // 现代宿主的侧边栏由客户端 slots 提供，没有 sidebar 服务属正常，无需报错
+        return;
+      }
+      console.log(`[${PLUGIN_NAME}] 当前宿主不支持 sidebar.registerView，跳过（原生面板由 lib/client.js slots 提供）`);
     } catch (err) {
       console.warn(`[${PLUGIN_NAME}] 注册视图失败（不影响服务）: ${err.message}`);
     }

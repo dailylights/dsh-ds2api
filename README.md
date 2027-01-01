@@ -5,10 +5,11 @@
 ## 能力
 
 - **DSH 模型供应商（核心）**：通过 `ctx.llm.registerAdapter` 把 ds2api 注册为一等模型供应商路由 `ds2api`——`deepseek-v4-flash` / `deepseek-v4-pro` / `deepseek-v4-vision` / `*-search` 等模型**直接出现在 DSH 模型选择器里**，选完即可对话；带 `registerModelDiscovery` 实时模型目录、`registerConfigurableProviders` 设置页集成、流式 reasoning/tool_calls/usage 完整协议适配
-- **宿主凭据自动注入（v1.3.0）**：插件首次启动把自举 key 自动写入 DSH 凭据体系（凭据名 **`DS2API_API_KEY`**），装完即用；解析优先级 **宿主凭据 → 环境变量 `DS2API_API_KEY` → 插件自举 key**；监听 `credentials/reference-updated`，在设置页改 key 会自动同步 `config.json` 并重启服务使其生效
+- **宿主凭据自动注入（v1.3.1）**：插件首次启动把自举 key 自动写入 DSH 凭据体系（凭据名 **`DS2API_API_KEY`**），装完即用；解析优先级 **宿主凭据 → 环境变量 `DS2API_API_KEY` → 插件自举 key**；监听 `credentials/reference-updated`，在设置页改 key 会自动同步 `config.json` 并重启服务使其生效
 - **API Key 自举**：未配置任何凭据时，首次启动自动生成专用 key——明文仅存本机 `data/plugin-key.json`（0600），`config.json` 只写入 SHA-256 哈希条目（`dsh-ds2api-plugin`）；生效 key 为外部凭据时改用 `dsh-ds2api-credential` 条目并移除自举条目（旧 key 立即失效）
-- **原生 React 面板（v1.3.0）**：`lib/client.js` 以宿主 web 客户端模块形态注册 `sidebar.panellist` / `main` / `plugins.bundle.config` 三个 slot——**不再是 iframe 外壳**；配色全部走宿主主题 token（`--dsw-alias-*`），亮/暗色自动跟随；页签：**状态**（服务/凭据/用量 + 自定义 key 管理）、**模型**、**账号**（启用/禁用开关）、**设置**、**完整管理台**（同源嵌入 ds2api 自带 SPA + color-scheme 同步）
+- **原生 React 面板（v1.3.1）**：`lib/client.js` 以宿主 web 客户端模块形态注册 `sidebar.panellist` / `main` / `plugins.bundle.config` 三个 slot——**不再是 iframe 外壳**；配色全部走宿主主题 token（`--dsw-alias-*`），亮/暗色自动跟随；页签：**状态**（服务/凭据/用量 + 自定义 key 管理）、**模型**、**账号**（启用/禁用开关）、**设置**、**完整管理台**（同源嵌入 ds2api 自带 SPA + color-scheme 同步）
 - **面板数据隔离**：浏览器只访问宿主同源 `POST /api/ds2api/`（sameOrigin 校验），由宿主端用 `adminKey` 代理访问 ds2api 管理端——adminKey 永不下发到前端
+- **cordis 严格注入兼容（v1.3.1）**：所有宿主服务（`llm` / `webServer` / `settings` / `credentials` / `sidebar`）均经 `ctx.get()` 或 `ctx.inject([...])` 作用域安全获取——修复 dsh-app 手机端 `cannot get property "llm" without inject` 导致模型供应商未注册的问题
 - **随引擎启动**：DSH 加载插件时自动拉起 ds2api 子进程，无需手动操作
 - **cordis 宿主集成**：`apply(ctx, config)` 入口，通过 `ctx.inject(['webServer'])` 把服务以 `/ds2api/` 前缀**反代挂进宿主 WebServer**（兼容 `server.register({kind:'prefix'})` 与 `server.use` 两种宿主 API）——外部只需宿主一个端口；ds2api 本体仅绑 `127.0.0.1`
 - **双模式兼容**：宿主只支持旧生命周期时走 `activate(context) / deactivate()`（独立端口 + 旧式侧边栏 iframe 兜底）；宿主没有 `llm` 服务时自动降级为纯服务模式；宿主没有 `credentials` 服务时回退到环境变量/自举 key
@@ -74,11 +75,11 @@ bash scripts/fetch-binaries.sh   # 下载当前平台二进制 + static 管理�
 
 ### 方法三：离线完整包（无需联网拉二进制）
 
-仓库 `dist/` 目录随仓库提交了完整打包版 `dsh-ds2api-1.3.0.zip`（约 44MB，内含**全平台** ds2api 二进制、`static/` 管理台资源、全部代码与脚本），解压即可用：
+仓库 `dist/` 目录随仓库提交了完整打包版 `dsh-ds2api-1.3.1.zip`（约 44MB，内含**全平台** ds2api 二进制、`static/` 管理台资源、全部代码与脚本），解压即可用：
 
 ```bash
 cd ~/.dsh/profiles/web          # DSH profile 目录（如 ~/.dsh/profiles/web）
-unzip /path/to/dsh-ds2api-1.3.0.zip   # 解压出 dsh-ds2api/ 目录
+unzip /path/to/dsh-ds2api-1.3.1.zip   # 解压出 dsh-ds2api/ 目录
 # 重启 DSH 引擎
 ```
 
