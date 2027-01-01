@@ -1,6 +1,6 @@
 {
   "name": "dsh-ds2api",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "DS2API Next as a DeepSeek Harness plugin: first-class model provider route (registerAdapter), host credential injection (DS2API_API_KEY), native React panel via slots, cordis webServer reverse-proxy mount, standalone fallback",
   "main": "index.js",
   "exports": {
@@ -25,7 +25,7 @@
   "dsh": {
     "id": "dsh-ds2api",
     "name": "DS2API 服务",
-    "version": "1.4.1",
+    "version": "1.4.2",
     "repo": "dsh-ds2api",
     "permissions": "网络访问, 本地环境执行, 本地文件读写",
     "bundle": {

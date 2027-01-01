@@ -277,6 +277,9 @@ function findInTree(node, predicate, out = []) {
   const accountsText = textOf(renderComponent(accountsNode, { t: accountsNode.props.t, data: sampleData, act: async () => ({ ok: true }), pending: '' }));
   assert(accountsText.includes('a@example.com') && accountsText.includes('已启用'), '账号页签渲染账号与状态');
   assert(accountsText.includes('网页登录'), '账号页签提供网页登录（自动抓取）入口');
+  assert(accountsText.includes('检测登录态') && accountsText.includes('出口诊断'), '账号页签提供登录态检测与出口诊断入口');
+  const accountsDiag = textOf(renderComponent(accountsNode, { t: accountsNode.props.t, data: { ...sampleData, diagnose: { active_proxy: '127.0.0.1:7890', reason: 'ok' }, tokensCheck: { expired_count: 2 } }, act: async () => ({ ok: true }), pending: '' }));
+  assert(accountsDiag.includes('检测到 2 个账号登录态已过期') && accountsDiag.includes('出口：127.0.0.1:7890'), '账号页签展示过期提醒与出口诊断结果');
   const accountsEmpty = textOf(renderComponent(accountsNode, { t: accountsNode.props.t, data: { accounts: { items: [], total: 0 } }, act: async () => ({ ok: true }), pending: '' }));
   assert(accountsEmpty.includes('还没有 DeepSeek 账号'), '账号页签空状态引导去管理台');
   assert(accountsEmpty.includes('网页登录'), '账号页签空状态也可直接网页登录');

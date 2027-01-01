@@ -222,11 +222,13 @@ function registerModelProvider(ctx, adapter) {
 }
 
 /** 把（前缀）处理器挂到宿主 WebServer（兼容 register({kind:'prefix'}) 与 use(path, fn) 两种 API）。 */
-function mountWebServer(serverCtx, mountPath, handler) {
+function mountWebServer(serverCtx, mountPath, handler, opts = {}) {
   const server = getService(serverCtx, 'webServer');
   if (!server) return false;
   if (typeof server.register === 'function') {
-    const doRegister = () => server.register({ kind: 'prefix', path: mountPath, handler });
+    const route = { kind: opts.kind || 'prefix', path: mountPath, handler };
+    if (opts.auth) route.auth = opts.auth;
+    const doRegister = () => server.register(route);
     if (serverCtx && typeof serverCtx.effect === 'function') {
       serverCtx.effect(() => doRegister(), `${PLUGIN_NAME}: ${mountPath} route`);
     } else {
@@ -373,6 +375,12 @@ const plugin = {
             // 避免抢注宿主根上 /static、/manifest.json、/favicon.ico 等通用命名空间。
             // 若宿主本身占用这些路径，可通过配置 mountRootLogin:false 关闭根挂载（独立端口仍可用）。
             if (mountRootLogin) {
+              // 宿主 connection 层对任何跨站请求（sec-fetch-site: cross-site 或外部 Origin）
+              // 在路由前直接 403，无法通过路由 auth 放行；因此书签回传必须直连 ds2api 自己的
+              // 本机端口（同设备 loopback），由反代把直连地址告诉降级页生成书签。
+              const directBase = `http://127.0.0.1:${service.port}`;
+              const loginProxyHeaders = { 'x-ds2api-direct-base': directBase };
+
               const loginRoutes = [
                 [LOGIN_MOUNT, '/login'],
                 ['/sign_in', '/sign_in（登录页客户端路由刷新）'],
@@ -385,7 +393,7 @@ const plugin = {
                     mountWebServer(
                       serverCtx,
                       route,
-                      createPrefixProxy({ prefix: route, port: service.port, stripPrefix: false })
+                      createPrefixProxy({ prefix: route, port: service.port, stripPrefix: false, headers: loginProxyHeaders })
                     )
                   ) {
                     console.log(`[${PLUGIN_NAME}] ✅ 网页登录同源路由已挂载: ${label}`);

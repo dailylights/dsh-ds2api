@@ -396,7 +396,12 @@ async function waitFor(fn, timeoutMs, label) {
   // ---- 5) 优雅停止 ----
   // 同源网页登录通道：/login/status 可达，/login/capture 自动把 token+cookies 写入账号池
   const loginStatus = await request(HOST_PORT, '/login/status');
-  assert(loginStatus.status === 200 && loginStatus.body.includes('capture_path'), `宿主 /login/status → ${loginStatus.status}`);
+  assert(
+    loginStatus.status === 200 && loginStatus.body.includes('capture_path') &&
+      loginStatus.body.includes('state_path') && loginStatus.body.includes('diagnose_path') &&
+      loginStatus.body.includes('tokens_check_path'),
+    `宿主 /login/status → ${loginStatus.status}（含书签/诊断/登录态端点）`
+  );
   const bodyBefore = JSON.parse(fs.readFileSync(path.join(DATA_CORDIS, 'config.json'), 'utf8'));
   const captureBody = JSON.stringify({
     token: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature_padding_12345',
@@ -429,6 +434,41 @@ async function waitFor(fn, timeoutMs, label) {
     captureBody
   );
   assert(capturedForeign.status === 403, `跨源捕获被拒绝 → ${capturedForeign.status}`);
+
+  // 书签一键回传：一次性 state + 跨域授权，重放拒绝
+  const stateRes = await request(HOST_PORT, '/login/capture-state');
+  const stateData = JSON.parse(stateRes.body);
+  assert(
+    stateRes.status === 200 && typeof stateData.state === 'string' && stateData.state.length >= 16 &&
+      String(stateData.bookmarklet || '').includes('__DS2_ENDPOINT__'),
+    '书签回传 /login/capture-state 签发一次性 state 与 bookmarklet'
+  );
+  const bmBody = JSON.stringify({
+    token: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature_padding_99887',
+    cookies: 'cf_clearance=bookmarklet',
+    name: '书签回传',
+    email: 'bookmarklet@example.com',
+  });
+  const bmCapture = await request(
+    HOST_PORT,
+    `/login/capture?state=${encodeURIComponent(stateData.state)}`,
+    { 'content-type': 'text/plain', origin: 'https://chat.deepseek.com' },
+    'POST',
+    bmBody
+  );
+  assert(bmCapture.status === 200 && bmCapture.body.includes('bookmarklet@example.com'), `书签跨域回传入库 → ${bmCapture.status}`);
+  const bmReplay = await request(
+    HOST_PORT,
+    `/login/capture?state=${encodeURIComponent(stateData.state)}`,
+    { 'content-type': 'text/plain', origin: 'https://chat.deepseek.com' },
+    'POST',
+    bmBody
+  );
+  assert(bmReplay.status === 403, `一次性 state 重放被拒绝 → ${bmReplay.status}`);
+  const diag = await request(HOST_PORT, '/login/diagnose');
+  assert(diag.status === 200 && diag.body.includes('active_proxy') && diag.body.includes('reason'), `出口诊断 /login/diagnose → ${diag.status}`);
+  const tokCheck = await request(HOST_PORT, '/login/tokens/check');
+  assert(tokCheck.status === 200 && tokCheck.body.includes('expired_count'), `登录态检测 /login/tokens/check → ${tokCheck.status}`);
 
   await plugin.deactivate();
   let stopped = false;
